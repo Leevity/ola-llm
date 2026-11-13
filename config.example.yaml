@@ -1,0 +1,13 @@
+# MiniMind Studio 本地服务配置（复制为 %USERPROFILE%\.minimind-studio\config.yaml）
+host: 127.0.0.1
+port: 8730
+# host 不是 127.0.0.1/localhost 时必须提供 token（或设置 MINIMIND_STUDIO_TOKEN）
+token: null
+# minimind 上游仓库（只读依赖）
+minimind_repo: D:\llm\minimind
+# llama.cpp 仓库（仅 GGUF 导出需要），例如 D:\tools\llama.cpp
+llama_cpp_dir: null
+# 单 GPU 串行队列，长度固定为 1
+max_workers: 1
+# 训练/评测子进程用的 python，默认与当前解释器一致
+python: null

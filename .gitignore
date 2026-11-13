@@ -1,0 +1,33 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+node_modules/
+web/dist/
+*.egg-info/
+dist/
+runs/
+.devhome/
+tools/_*.py
+.plan/
+*.tsbuildinfo
+
+# 运行时产物与本地助手数据
+exports/
+index.sqlite
+.workbuddy/
+.next-cowork/
+*.log
+
+# 模型权重与发布包（体积大 / 第三方资产，不入库）
+*.pth
+*.pt
+*.bin
+*.safetensors
+*.gguf
+*.zip
+
+# 本地配置（可能含 token）
+config.yaml
+.env
+.env.*

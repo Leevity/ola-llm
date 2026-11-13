@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "minimind-studio"
+version = "0.1.0"
+description = "Local fine-tuning studio for small language models (MiniMind / HF+peft)"
+requires-python = ">=3.10"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.30",
+  "pydantic>=2.7",
+  "pyyaml>=6.0",
+  "sse-starlette>=2.1",
+  "python-multipart>=0.0.9",
+]
+
+[project.optional-dependencies]
+train-minimind = ["torch", "transformers", "datasets", "numpy", "safetensors"]
+train-hf = ["peft", "accelerate"]
+publish = ["huggingface_hub", "modelscope"]
+test = ["pytest", "pytest-asyncio", "httpx"]
+
+[project.scripts]
+minimind-studio = "server.app:main"
+
+[tool.setuptools]
+packages = [
+  "core",
+  "core.build",
+  "core.check",
+  "core.check.checks",
+  "core.engines",
+  "core.engines.convert",
+  "core.publish",
+  "server",
+  "server.routes",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "server/tests"]
