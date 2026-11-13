@@ -17,6 +17,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from core import __version__, paths
 from core.config import StudioConfig, load as load_config
@@ -77,6 +78,17 @@ def create_app(config: StudioConfig | None = None) -> FastAPI:
             status_code=exc.status,
             content={"ok": False, "code": exc.code, "message": exc.message, "detail": exc.detail},
         )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_error(request: Request, exc: StarletteHTTPException):
+        # 统一信封不能依赖 web/dist 是否存在：未构建前端时 /api/* 的 404 也要遵守契约
+        path = request.url.path
+        if exc.status_code == 404 and (path == API_PREFIX or path.startswith(API_PREFIX + "/")):
+            return JSONResponse(
+                {"ok": False, "code": "NOT_FOUND", "message": "接口不存在"},
+                status_code=404,
+            )
+        return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
 
     for router in (system, env, models, tasks, datasets, runs, exports):
         app.include_router(router.router, prefix=API_PREFIX)
