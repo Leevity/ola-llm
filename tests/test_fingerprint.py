@@ -63,6 +63,38 @@ def test_task_contract_covers_tools_and_prompt(home):
     assert contract["system_prompt_sha256"]
     assert contract["chat"]["template"] == "auto"
     assert contract["checks"]["min_intent_accuracy"] == 0.9
+    assert contract["chat_template_override_sha256"] is None
+
+
+def test_fingerprint_tracks_eval_and_lora_settings(home):
+    from core.spec import EvalParams
+
+    base = run_fingerprint(home, "sha-dataset", BASE, HP, "hf_peft")
+    assert (
+        run_fingerprint(home, "sha-dataset", BASE, HP, "hf_peft", eval_params=EvalParams(temperature=0.7))
+        != base
+    )
+    for update in (
+        {"lora_dropout": 0.2},
+        {"lora_alpha": 64},
+        {"target_modules": ["q_proj"]},
+    ):
+        assert run_fingerprint(home, "sha-dataset", BASE, HP.model_copy(update=update), "hf_peft") != base
+
+
+def test_fingerprint_tracks_chat_template_and_tokenizer_files(home, tmp_path):
+    tok = tmp_path / "tok"
+    tok.mkdir()
+    (tok / "tokenizer.json").write_text("{}", encoding="utf-8")
+    ref = BASE.model_copy(update={"tokenizer_path": str(tok)})
+    first = run_fingerprint(home, "sha-dataset", ref, HP, "minimind")
+
+    (tok / "chat_template.jinja").write_text("hello", encoding="utf-8")
+    with_template = run_fingerprint(home, "sha-dataset", ref, HP, "minimind")
+    assert with_template != first
+
+    (tok / "tokenizer.json").write_text('{"version": 2}', encoding="utf-8")
+    assert run_fingerprint(home, "sha-dataset", ref, HP, "minimind") != with_template
 
 
 def test_build_fingerprint_tracks_generation_settings(home):

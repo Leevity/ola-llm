@@ -54,9 +54,28 @@ class EventBus:
 
     # -- 读取 -------------------------------------------------------------- #
     def history(self, run_id: str, after: int = 0) -> list[dict]:
+        """返回 ``seq > after`` 的事件；内存环形缓冲被截断时自动从磁盘补齐缺口。
+
+        旧实现只在「缓冲里一条都没有」时才读磁盘，若断点落在被淘汰的 2000 条之前，
+        会静默漏掉中间所有事件 —— 长训练重连时日志会缺一大段。
+        """
+        buf = list(self._buffer.get(run_id, ()))
         if after <= 0:
-            return list(self._buffer.get(run_id, ()))
-        return [e for e in self._buffer.get(run_id, ()) if e["seq"] > after]
+            return buf
+        head_seq = int(buf[0].get("seq", 0)) if buf else None
+        if head_seq is not None and head_seq <= after + 1:
+            return [e for e in buf if int(e.get("seq", 0)) > after]
+
+        merged: dict[int, dict] = {}
+        for event in load_events(run_id):
+            seq = int(event.get("seq", 0))
+            if seq > after:
+                merged[seq] = event
+        for event in buf:
+            seq = int(event.get("seq", 0))
+            if seq > after:
+                merged[seq] = event
+        return [merged[key] for key in sorted(merged)]
 
     def seed(self, run_id: str, events: list[dict]) -> None:
         """从 events.jsonl 恢复历史（服务重启后仍能重放）。"""

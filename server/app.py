@@ -26,7 +26,7 @@ from .db import Index
 from .events import EventBus
 from .jobs import JobManager
 from .routes import datasets, env, exports, models, runs, system, tasks
-from .security import build_guard
+from .security import allowed_origins, build_guard
 
 API_PREFIX = "/api"
 
@@ -41,8 +41,10 @@ def create_app(config: StudioConfig | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        jobs.recover()
+        # 顺序不可颠倒：recover() 末尾会调用 _pump() 拉起恢复的队列，
+        # 而 _start() 需要事件循环引用；此前先 recover 会让队列永久僵死。
         jobs.start()
+        jobs.recover()
         try:
             from core.maintenance import gc_adhoc
 
@@ -60,13 +62,12 @@ def create_app(config: StudioConfig | None = None) -> FastAPI:
     app.state.bus = bus
     app.state.jobs = jobs
 
-    guard = build_guard(config)
-    if guard is not None:
-        app.middleware("http")(guard)
-
+    # 本地模式也不能放开 ``*``：任意网页都能读写本机 /api（含 publish 外传）。
+    # 跨站请求的硬拦截在 build_guard，CORS 这里只放开回环同源与前端开发端口。
+    app.middleware("http")(build_guard(config))
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"] if not config.is_remote else [],
+        allow_origins=allowed_origins(config),
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],

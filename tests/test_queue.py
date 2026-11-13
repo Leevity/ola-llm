@@ -107,6 +107,24 @@ def test_recover_keeps_queued_and_fails_running(home):
     assert failed.error["code"] == "INTERRUPTED"
 
 
+def test_recover_pumps_queue_when_loop_is_ready(home, monkeypatch):
+    """回归：服务重启时只有排队 run 的情况下，队列以前会永久僵死。"""
+    from core.config import StudioConfig
+    from server.db import Index
+    from server.events import EventBus
+    from server.jobs import JobManager
+
+    spec = _spec("20260101-0000-pump")
+    manager = JobManager(StudioConfig(), Index(), EventBus())
+    manager._loop = object()  # 模拟 lifespan 已调用 start()
+    started: list[str] = []
+    monkeypatch.setattr("server.jobs.tasks_pkg.get", lambda tid: object())
+    monkeypatch.setattr(manager, "_start", lambda rid, task, resume=False: started.append(rid))
+
+    manager.recover()
+    assert started == [spec.run_id], "恢复出来的队列必须有人拉起"
+
+
 def test_max_queue_raises_queue_full(home):
     from core.config import StudioConfig
     from server.db import Index

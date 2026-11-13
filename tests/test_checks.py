@@ -7,7 +7,7 @@ from core.data import read_jsonl
 from core.build.writer import merge_rows
 
 from .fixtures import CATALOG, TOOLS, make_row, make_task
-from .fixtures.fake_tokenizer import make_adapter
+from .fixtures.fake_tokenizer import FakeTokenizer, make_adapter
 
 
 @pytest.fixture()
@@ -141,3 +141,44 @@ def test_build_stats_matches_health(home):
     assert stats["rows"] == 2
     assert stats["per_intent"] == {"file_read": 1, "file_list": 1}
     assert stats["with_args"] == 1
+
+
+def test_param_name_coverage_flags_rare_keys(home):
+    task = make_task(home)
+    rows = [
+        make_row("读取 a.ts", "file_read", {"path": "a.ts"}),
+        make_row("列出 src", "file_list", {}),
+    ]
+    report = run_checks(task, rows, make_adapter(), max_seq_len=4000)
+    check = next(c for c in report.checks if c.id == "coverage.param_names")
+    assert check.level == "warn"
+    assert check.detail["min"] < 10
+    assert "调超参无法弥补" in check.fix
+
+
+def test_tokenizer_consistency_detects_mismatched_base(home, tmp_path):
+    """旧检查自己跟自己比恒 pass；换掉底座目录后必须真的 block。"""
+    from core.tokens import TokenizerAdapter, tokenizer_fingerprint
+
+    a, b = tmp_path / "tokA", tmp_path / "tokB"
+    a.mkdir()
+    b.mkdir()
+    (a / "tokenizer.json").write_text('{"version": 1}', encoding="utf-8")
+    (b / "tokenizer.json").write_text('{"version": 2}', encoding="utf-8")
+
+    adapter = TokenizerAdapter(FakeTokenizer(), source=str(a), fingerprint=tokenizer_fingerprint(a))
+    task = make_task(home)
+    rows = [
+        make_row("读取 a.ts", "file_read", {"path": "a.ts"}),
+        make_row("列出 src", "file_list", {}),
+    ]
+
+    mismatched = run_checks(task, rows, adapter, max_seq_len=4000, base_tokenizer_dir=b)
+    assert next(c for c in mismatched.checks if c.id == "tokenizer.consistency").level == "block"
+
+    matched = run_checks(task, rows, adapter, max_seq_len=4000, base_tokenizer_dir=a)
+    assert next(c for c in matched.checks if c.id == "tokenizer.consistency").level == "pass"
+
+    # 假 tokenizer / 没落盘的目录不能凭空判成 block
+    assert next(c for c in run_checks(task, rows, make_adapter(), max_seq_len=4000).checks
+                if c.id == "tokenizer.consistency").level == "pass"

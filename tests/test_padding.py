@@ -93,7 +93,9 @@ def test_label_span_matches_upstream_sft_dataset():
     import sys
     from pathlib import Path
 
-    repo = Path(os.environ.get("MINIMIND_STUDIO_REPO", "D:/llm/minimind"))
+    from core import paths
+
+    repo = Path(os.environ.get("MINIMIND_STUDIO_REPO") or (paths.REPO_ROOT.parent / "minimind"))
     if not (repo / "model" / "tokenizer.json").exists():
         pytest.skip("没有 minimind tokenizer，跳过与上游的对拍")
 

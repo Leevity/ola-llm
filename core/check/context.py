@@ -22,6 +22,9 @@ class CheckContext:
     dataset_path: Path | None = None
     dataset_sha256: str = ""
     measures: list[Measure] = field(default_factory=list)
+    # 底座声明的 tokenizer 目录。体检渲染必须和训练/评测用同一份分词器，
+    # 没有这个参照时「自己跟自己比」的 check_tokenizer 恒为 pass。
+    base_tokenizer_dir: Path | None = None
 
     def labels(self) -> list[str | None]:
         return [target_label(r["conversations"]) for r in self.rows]

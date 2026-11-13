@@ -161,10 +161,21 @@ export interface EvalReport {
   splits: Record<string, number>;
   gate: GateResult;
   holdout_gate: GateResult;
+  /** 发布门禁：holdout + 泛化集都必须存在且达标；旧 eval.json 没有此字段 */
+  release_gate?: GateResult;
+  evaluated_segments?: string[];
 }
 
 export interface CompareResult {
-  a: { runId: string; status: string; createdAt: string; splitVersion: number; gate: GateResult; holdoutGate: GateResult };
+  a: {
+    runId: string;
+    status: string;
+    createdAt: string;
+    splitVersion: number;
+    gate: GateResult;
+    holdoutGate: GateResult;
+    releaseGate?: GateResult;
+  };
   b: CompareResult["a"];
   metrics: Record<string, { a: number | null; b: number | null; delta: number | null }>;
   perIntent: Array<{

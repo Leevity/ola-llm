@@ -12,6 +12,9 @@ export default function EvalReportView({ report }: { report: EvalReport }) {
   const intents = useMemo(() => [...per_intent].sort((a, b) => a.accuracy - b.accuracy), [per_intent]);
   const list = filter ? misclassified.filter((m) => m.gt === filter) : misclassified;
   const legacy = (report.split_version ?? 0) === 0;
+  const release = report.release_gate;
+  const releasePassed = release?.passed === true;
+  const releaseFailed = release?.failed ?? [];
 
   return (
     <div className="space-y-4">
@@ -20,6 +23,24 @@ export default function EvalReportView({ report }: { report: EvalReport }) {
           该 run 由旧版本评测：回测用的是全部训练集，没有留出集，指标虚高且不可与新版对比。如需可信指标请重训。
         </div>
       )}
+
+      <div
+        className={`rounded border px-3 py-2 text-xs ${
+          releasePassed
+            ? "border-emerald-900/60 bg-emerald-950/20 text-emerald-300"
+            : "border-rose-900/60 bg-rose-950/20 text-rose-300"
+        }`}
+      >
+        <strong>发布门禁 {releasePassed ? "通过" : "未通过"}</strong>
+        {" · "}
+        {releasePassed
+          ? "留出集与泛化集均达标，可发布"
+          : release
+            ? `阻断原因：${releaseFailed.join("、") || "未提供三段评测报告"}`
+            : "旧报告缺少 release_gate，发布接口会拒绝"}
+        {" · 只看留出集与泛化集，训练集回测分数不作发布依据"}
+        {report.evaluated_segments?.length ? ` · 实际评测：${report.evaluated_segments.join(" + ")}` : ""}
+      </div>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Metric
@@ -34,7 +55,7 @@ export default function EvalReportView({ report }: { report: EvalReport }) {
           tone={holdout_gate.passed ? "text-emerald-400" : holdout.total > 0 ? "text-rose-400" : ""}
           hint={
             holdout.total > 0
-              ? `${holdout.correct}/${holdout.total} · ${holdout_gate.passed ? "发布门禁通过" : `未达标：${holdout_gate.failed.join("、")}`}`
+              ? `${holdout.correct}/${holdout.total} · ${holdout_gate.passed ? "留出集达标" : `未达标：${holdout_gate.failed.join("、")}`}`
               : legacy
                 ? "旧 run 未做 holdout"
                 : "数据集太小，未切出 holdout"

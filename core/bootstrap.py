@@ -64,10 +64,20 @@ def import_legacy(
 
     tokenizer_path = Path(tokenizer_dir) if tokenizer_dir else None
     if tokenizer_path is None:
-        candidate = Path(r"D:\llm\models\minimind-3")
-        tokenizer_path = candidate if (candidate / "tokenizer.json").exists() else None
+        # 不再写死 D:\llm：优先用 config 的底座目录，再探测同级 / 家目录
+        from .config import load as load_config
+
+        config = load_config()
+        for candidate in (
+            Path(config.minimind_model_dir),
+            paths.REPO_ROOT.parent / "models" / "minimind-3",
+            paths.expand_home("~/models/minimind-3"),
+        ):
+            if (candidate / "tokenizer.json").exists():
+                tokenizer_path = candidate
+                break
     if tokenizer_path is None:
-        raise FileNotFoundError("需要 tokenizer 目录")
+        raise FileNotFoundError("需要 tokenizer 目录（传 tokenizer_dir 或配置 minimind_repo）")
     tokenizer = TokenizerAdapter.from_dir(tokenizer_path)
 
     payload = {
@@ -87,12 +97,13 @@ def import_legacy(
 
     if legacy_lora and Path(legacy_lora).exists():
         lora_path = Path(legacy_lora)
+        from .config import load as load_config
+
+        default_pth = load_config().minimind_out_dir / "full_sft_768.pth"
         base = BaseRef(
-            name="minimind-3",
-            path=str(Path(r"D:\llm\minimind\out\full_sft_768.pth")),
-            sha256=sha256_file(Path(r"D:\llm\minimind\out\full_sft_768.pth"))
-            if Path(r"D:\llm\minimind\out\full_sft_768.pth").exists()
-            else None,
+            name=default_pth.stem,
+            path=str(default_pth),
+            sha256=sha256_file(default_pth) if default_pth.exists() else None,
             format="minimind_pth",
             hidden_size=768,
             num_hidden_layers=8,

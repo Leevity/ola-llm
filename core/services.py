@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -28,6 +29,7 @@ from .fingerprints import matches, run_fingerprint
 from .spec import (
     BaseRef,
     DatasetRef,
+    EvalParams,
     HealthReport,
     HyperParams,
     RunSpec,
@@ -39,6 +41,31 @@ from .tokens import TokenizerAdapter
 
 EventFn = Callable[[dict], None]
 LogFn = Callable[[str], None]
+
+_SECRET_RE = re.compile(r"\b(?:hf_|sk-|ghp_|gho_|github_pat_)[A-Za-z0-9_\-]{16,}\b")
+
+
+def redact(text: str) -> str:
+    """日志脱敏：token 一旦进入 events.jsonl / console.log 就等于泄漏。"""
+    if not text:
+        return text
+    for value in (
+        os.environ.get("MINIMIND_STUDIO_TOKEN"),
+        os.environ.get("HF_TOKEN"),
+        os.environ.get("MODELSCOPE_API_TOKEN"),
+    ):
+        if value and len(value) >= 8:
+            text = text.replace(value, "***")
+    return _SECRET_RE.sub("***", text)
+
+
+def redact_event(event: dict) -> dict:
+    """对事件里可能带密钥的文本字段就地脱敏。"""
+    for key in ("message", "line", "detail"):
+        value = event.get(key)
+        if isinstance(value, str):
+            event[key] = redact(value)
+    return event
 
 
 class HealthBlocked(Exception):
@@ -72,11 +99,12 @@ class ProcessRunner:
     def __init__(self) -> None:
         self.proc: subprocess.Popen | None = None
         self.cancelled = False
+        self.timed_out = False
         self._lock = threading.Lock()
 
-    def cancel(self) -> None:
+    def _terminate(self) -> None:
+        """杀掉整棵进程树；不改变 cancelled（超时不算用户取消）。"""
         with self._lock:
-            self.cancelled = True
             proc = self.proc
         if proc is None or proc.poll() is not None:
             return
@@ -95,6 +123,11 @@ class ProcessRunner:
             except OSError:
                 pass
 
+    def cancel(self) -> None:
+        with self._lock:
+            self.cancelled = True
+        self._terminate()
+
     def run(
         self,
         argv: list[str],
@@ -106,6 +139,7 @@ class ProcessRunner:
         timeout: float | None = None,
     ) -> ProcessResult:
         result = ProcessResult()
+        self.timed_out = False
         creationflags = 0
         kwargs: dict = {}
         if os.name == "nt":
@@ -139,8 +173,10 @@ class ProcessRunner:
                     event = json.loads(line)
                 except json.JSONDecodeError:
                     if on_log:
-                        on_log(line)
+                        on_log(redact(line))
                     continue
+                if isinstance(event, dict):
+                    redact_event(event)
                 result.events.append(event)
                 kind = event.get("t")
                 if kind == "error":
@@ -153,7 +189,7 @@ class ProcessRunner:
         def pump_stderr() -> None:
             assert proc.stderr is not None
             for line in proc.stderr:
-                line = line.rstrip("\r\n")
+                line = redact(line.rstrip("\r\n"))
                 if not line:
                     continue
                 result.stderr_tail.append(line)
@@ -173,7 +209,8 @@ class ProcessRunner:
         try:
             while proc.poll() is None:
                 if timeout and time.time() - started > timeout:
-                    self.cancel()
+                    self.timed_out = True
+                    self._terminate()
                     break
                 time.sleep(0.2)
         finally:
@@ -222,6 +259,7 @@ def resolve_base(
         )
 
     # 未指定：优先进口过的 minimind .pth，其次 HF 目录，最后用仓库默认权重
+    # 未指定：优先进口过的 minimind .pth，其次仓库默认权重，再找已登记/同级的 HF 目录
     for entry in models.list_models():
         if entry.format == "minimind_pth" and entry.exists():
             return entry.to_base_ref()
@@ -236,17 +274,23 @@ def resolve_base(
             num_hidden_layers=8,
             tokenizer_path=str(tokenizer_dir or config.minimind_model_dir),
         )
-    hf_dir = Path(r"D:\llm\models\minimind-3")
-    if hf_dir.exists():
-        return BaseRef(
-            name="minimind-3",
-            path=str(hf_dir),
-            sha256=None,
-            format="transformers",
-            hidden_size=768,
-            num_hidden_layers=8,
-            tokenizer_path=str(hf_dir),
-        )
+    for entry in models.list_models():
+        if entry.format == "transformers" and entry.exists():
+            return entry.to_base_ref()
+    for candidate in (
+        paths.REPO_ROOT.parent / "models" / "minimind-3",
+        paths.expand_home("~/models/minimind-3"),
+    ):
+        if (candidate / "config.json").exists():
+            return BaseRef(
+                name=candidate.name,
+                path=str(candidate),
+                sha256=None,
+                format="transformers",
+                hidden_size=768,
+                num_hidden_layers=8,
+                tokenizer_path=str(candidate),
+            )
     raise FileNotFoundError("没有可用的训练底座：请先导入 .pth 或在模型库登记 HF 目录")
 
 
@@ -271,9 +315,17 @@ def run_health(
     dataset_path: Path,
     tokenizer: TokenizerAdapter,
     max_seq_len: int,
+    base_tokenizer_dir: str | Path | None = None,
 ) -> HealthReport:
     rows = read_jsonl(dataset_path)
-    report = run_checks(task, rows, tokenizer, max_seq_len=max_seq_len, dataset_path=dataset_path)
+    report = run_checks(
+        task,
+        rows,
+        tokenizer,
+        max_seq_len=max_seq_len,
+        dataset_path=dataset_path,
+        base_tokenizer_dir=base_tokenizer_dir,
+    )
     task_health = task.dir() / "health.json"
     task_health.parent.mkdir(parents=True, exist_ok=True)
     task_health.write_text(
@@ -321,13 +373,16 @@ def create_run(
     新建的 run 以 ``queued`` 状态落盘，由 :class:`server.jobs.JobManager` 依次启动。
     """
     config = config or load_config()
-    tokens = tokenizer or tokenizer_for(resolve_base(task, base=base, config=config), config, task)
+    base_for_tokenizer = resolve_base(task, base=base, config=config)
+    tokens = tokenizer or tokenizer_for(base_for_tokenizer, config, task)
     dataset_path = Path(dataset) if dataset else task.dir() / "dataset.jsonl"
     if not dataset_path.exists():
         raise FileNotFoundError(f"缺少数据集: {dataset_path}（先执行 build）")
 
     hp = HyperParams.model_validate(hyperparams or {})
-    report = run_health(task, dataset_path, tokens, hp.max_seq_len)
+    raw_eval = (hyperparams or {}).get("eval") if isinstance(hyperparams, dict) else None
+    eval_params = EvalParams.model_validate(raw_eval if isinstance(raw_eval, dict) else {})
+    report = run_health(task, dataset_path, tokens, hp.max_seq_len, base_tokenizer_dir=base_for_tokenizer.tokenizer_path)
     if report.verdict == "block" and not force:
         raise HealthBlocked(report)
 
@@ -336,7 +391,9 @@ def create_run(
         raise FileNotFoundError(f"底座不存在: {base_ref.resolved_path()}")
 
     engine_name = resolve_engine_name(base_ref.format, base.get("engine") if isinstance(base, dict) else None)
-    fingerprint = run_fingerprint(task, sha256_file(dataset_path), base_ref, hp, engine_name)
+    fingerprint = run_fingerprint(
+        task, sha256_file(dataset_path), base_ref, hp, engine_name, eval_params=eval_params
+    )
 
     reusable = runs.find_reusable(fingerprint)
     if reusable is not None and not force:
@@ -354,6 +411,7 @@ def create_run(
         hp,
         engine=engine_name,
         fingerprint=fingerprint,
+        eval_params=eval_params,
         dataset_source=dataset_path,
     )
     spec.dataset = dataset_ref(task, dataset_path, rows, report)
@@ -396,6 +454,7 @@ class RunPipeline:
 
     # -- 事件 -------------------------------------------------------------- #
     def _on_event(self, event: dict) -> None:
+        redact_event(event)
         self.emit(event)
         if event.get("t") == "log":
             self._log(event.get("line", ""))
@@ -405,6 +464,7 @@ class RunPipeline:
     def _log(self, line: str) -> None:
         if not line:
             return
+        line = redact(line)
         runs.append_log(self.run.run_id, line)
         self.log(line)
 
@@ -473,13 +533,19 @@ class RunPipeline:
                     "t": "done",
                     "stage": "done",
                     "run_id": spec.run_id,
-                    "verdict": "pass" if report.gate.passed else "warn",
+                    "verdict": "pass" if report.release_gate.passed else "warn",
                     "eval": report.overall,
                     "gate": report.gate.model_dump(mode="json"),
+                    "holdoutGate": report.holdout_gate.model_dump(mode="json"),
+                    "releaseGate": report.release_gate.model_dump(mode="json"),
                     "artifacts": spec.artifacts,
                 }
             )
-            self._log(f"done: {json.dumps(report.overall, ensure_ascii=False)}")
+            self._log(
+                f"done: {json.dumps(report.overall, ensure_ascii=False)} "
+                f"release_gate={'PASS' if report.release_gate.passed else 'FAIL:' + ','.join(report.release_gate.failed)} "
+                f"segments={'+'.join(report.evaluated_segments)}"
+            )
             return spec
         except Exception as exc:  # noqa: BLE001 - 任何异常都要落到 failed
             return self._fail({"code": "PIPELINE", "message": f"{type(exc).__name__}: {exc}"})
@@ -491,7 +557,10 @@ class RunPipeline:
             spec.error = {"code": "CANCELLED", "message": "用户取消"}
         else:
             spec.status = "failed"
-            spec.error = {"code": error.get("code", "FAILED"), "message": error.get("message", "")}
+            spec.error = {
+                "code": error.get("code", "FAILED"),
+                "message": redact(str(error.get("message", ""))),
+            }
         spec.save()
         event = {
             "t": "error",
@@ -520,13 +589,26 @@ class RunPipeline:
             cmd = self.engine.train_cmd(self.run, self.config, probe=probe, resume=resume)
         merged_env = {**env, **cmd.env}
         self._log(f"exec: {' '.join(cmd.argv)}")
+        timeouts = {
+            "probe": getattr(self.config, "probe_timeout_s", 600.0),
+            "training": getattr(self.config, "train_timeout_s", 14400.0),
+            "evaluating": getattr(self.config, "eval_timeout_s", 3600.0),
+        }
+        timeout = float(timeouts.get(stage) or 0) or None
         result = self.process.run(
             cmd.argv,
             cwd=cmd.cwd,
             env=merged_env,
             on_event=self._on_event,
             on_log=self._log,
+            timeout=timeout,
         )
+        if self.process.timed_out:
+            result.error = {
+                "code": "TIMEOUT",
+                "message": f"{stage} 超过 {timeout:.0f}s 未完成，已终止子进程（可调 config.yaml 的 *_timeout_s）",
+            }
+            return result
         if self.process.cancelled:
             return None
         if result.code != 0 and result.error is None:

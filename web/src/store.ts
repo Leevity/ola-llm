@@ -6,7 +6,8 @@ interface AppState {
   tasks: TaskSummary[];
   toast: { kind: "info" | "error" | "success"; text: string } | null;
   loading: boolean;
-  refresh: () => Promise<void>;
+  /** silent = 后台轮询：不闪 loading，也不因一次网络抖动弹错误 toast 干扰用户 */
+  refresh: (silent?: boolean) => Promise<void>;
   notify: (kind: "info" | "error" | "success", text: string) => void;
   clearToast: () => void;
 }
@@ -16,12 +17,13 @@ export const useApp = create<AppState>((set, get) => ({
   tasks: [],
   toast: null,
   loading: false,
-  refresh: async () => {
-    set({ loading: true });
+  refresh: async (silent = false) => {
+    if (!silent) set({ loading: true });
     try {
       const [system, tasks] = await Promise.all([api.get<SystemInfo>("/system"), api.get<{ tasks: TaskSummary[] }>("/tasks")]);
       set({ system, tasks: tasks.tasks, loading: false });
     } catch (error) {
+      if (silent) return; // 保留上一次的状态，SSE 会自行处理断线重连
       set({ loading: false });
       get().notify("error", (error as Error).message);
     }

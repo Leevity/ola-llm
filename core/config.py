@@ -20,11 +20,15 @@ DEFAULTS = {
     "host": "127.0.0.1",
     "port": 8730,
     "token": None,
-    "minimind_repo": r"D:\llm\minimind",
+    "minimind_repo": "",  # 空 = 运行时自动探测，避免写死某台机器的绝对路径
     "llama_cpp_dir": None,
     "max_workers": 1,
     "max_queue": 8,
     "infer_timeout_s": 300.0,
+    # 子进程超时（秒）。0 或 None = 不限制；训练默认 4h，足以覆盖 30 epochs。
+    "probe_timeout_s": 600.0,
+    "train_timeout_s": 14400.0,
+    "eval_timeout_s": 3600.0,
     "python": None,
 }
 
@@ -32,29 +36,35 @@ LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 
 
 def default_repo() -> str:
-    """首次生成 config.yaml 时的仓库探测顺序：环境变量 → D:/llm/minimind → ~/minimind → 同级 ../minimind。"""
+    """首次生成 config.yaml 时的仓库探测顺序：环境变量 → repo 同级 → ~/minimind。
+
+    不再把 ``D:\\llm\\minimind`` 写进默认值：换机器后那条路径必然失效。
+    """
     env = os.environ.get("MINIMIND_STUDIO_REPO")
     if env:
         return env
     for candidate in (
-        Path(r"D:\llm\minimind"),
-        Path.home() / "minimind",
         paths.REPO_ROOT.parent / "minimind",
+        paths.REPO_ROOT / "minimind",
+        Path.home() / "minimind",
     ):
         if (candidate / "model" / "model_minimind.py").exists():
             return str(candidate)
-    return DEFAULTS["minimind_repo"]
+    return str(paths.REPO_ROOT.parent / "minimind")
 
 
 class StudioConfig(BaseModel):
     host: str = "127.0.0.1"
     port: int = 8730
     token: str | None = None
-    minimind_repo: str = DEFAULTS["minimind_repo"]
+    minimind_repo: str = ""
     llama_cpp_dir: str | None = None
     max_workers: int = 1
     max_queue: int = 8
     infer_timeout_s: float = 300.0
+    probe_timeout_s: float = 600.0
+    train_timeout_s: float = 14400.0
+    eval_timeout_s: float = 3600.0
     python: str | None = None
 
     # -- 派生路径 ---------------------------------------------------------- #
@@ -66,7 +76,14 @@ class StudioConfig(BaseModel):
         return self.python or sys.executable
 
     def repo_path(self) -> Path:
-        return paths.expand_home(self.minimind_repo)
+        configured = paths.expand_home(self.minimind_repo) if self.minimind_repo else None
+        if configured and (configured / "model" / "model_minimind.py").exists():
+            return configured
+        detected = Path(default_repo())
+        if (detected / "model" / "model_minimind.py").exists():
+            return detected
+        # 配置路径已失效（换机器/移动仓库）时至少给出可诊断的目标，而不是静默用错目录
+        return configured or detected
 
     @property
     def minimind_model_dir(self) -> Path:
@@ -104,8 +121,9 @@ def load() -> StudioConfig:
     path = paths.config_path()
     if not path.exists():
         paths.ensure_layout()
-        dump_yaml(DEFAULTS, path)
-        return StudioConfig()
+        defaults = {**DEFAULTS, "minimind_repo": default_repo()}
+        dump_yaml(defaults, path)
+        return StudioConfig.model_validate(defaults)
     data = {**DEFAULTS, **(load_yaml(path) or {})}
     config = StudioConfig.model_validate(data)
     overrides = {

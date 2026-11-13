@@ -10,7 +10,7 @@ from ..data import conversation_key, normalize_target_arguments, target_call, ta
 from ..spec import CheckResult, HealthReport, TaskSpec, sha256_file
 from ..tokens import TokenizerAdapter, suggested_max_seq_len
 from .checks.conflict import check_conflict
-from .checks.coverage import check_coverage
+from .checks.coverage import check_coverage, check_eval_splits, check_param_name_coverage
 from .checks.length import check_length
 from .checks.parse import check_parse
 from .checks.schema import check_schema
@@ -26,6 +26,8 @@ CHECKS: list[CheckFn] = [
     check_coverage,
     check_schema,
     check_tokenizer,
+    check_eval_splits,
+    check_param_name_coverage,
 ]
 
 
@@ -36,6 +38,7 @@ def run_checks(
     max_seq_len: int,
     dataset_path: Path | None = None,
     dataset_sha256: str | None = None,
+    base_tokenizer_dir: Path | str | None = None,
 ) -> HealthReport:
     if not rows:
         raise ValueError("数据集为空：至少需要 2 条样本")
@@ -52,6 +55,7 @@ def run_checks(
         dataset_path=dataset_path,
         dataset_sha256=sha,
         measures=measures,
+        base_tokenizer_dir=Path(base_tokenizer_dir) if base_tokenizer_dir else None,
     )
     results: list[CheckResult] = []
     for fn in CHECKS:

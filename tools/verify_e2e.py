@@ -1,4 +1,4 @@
-"""端到端 HTTP 冒烟：起在 8741 的服务上验证 建 run / 409 / SSE / 取消 / 导出 / manifest。"""
+"""端到端 HTTP 冒烟：起在 8741 的服务上验证 建 run / 幂等排队 / SSE / 取消 / 导出 / manifest。"""
 
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ def main() -> int:
                         check("Last-Event-ID 之后不重发", follow > first_seq, f"{first_seq} → {follow}")
                         break
 
-        print("[创建 / 409 冲突]")
+        print("[创建 / 幂等复用与排队]")
         body = {"taskId": "ola-intent-router", "hyperparams": {"epochs": 1, "max_seq_len": 2900, "seed": 12345}}
         created = client.post(f"{BASE}/runs", json=body)
         check("创建 run", created.status_code == 200, created.text[:120])
@@ -75,8 +75,16 @@ def main() -> int:
                         time.sleep(1)
                     check("测试 run 已清理", state["status"] in {"cancelled", "failed", "done"}, state["status"])
         else:
-            check("第二个请求 409", second.status_code == 409, str(second.status_code))
-            check("409 带 runId", second.json()["detail"]["runId"] == run_id)
+            # 服务端改成「指纹幂等复用 + 单 GPU 排队」后，重复提交不再返回 409
+            check("重复提交不返回 409", second.status_code == 200, str(second.status_code))
+            detail = second.json().get("data", {})
+            check(
+                "重复提交被复用或排队",
+                bool(detail.get("reused") or detail.get("queued") or detail.get("runId")),
+                str(detail)[:160],
+            )
+            if detail.get("runId") and not detail.get("reused"):
+                client.post(f"{BASE}/runs/{detail['runId']}/cancel")
 
         print("[SSE 实时]")
         seen = set()

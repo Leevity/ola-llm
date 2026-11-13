@@ -64,9 +64,17 @@ def env_diff(a: RunSpec, b: RunSpec, task: TaskSpec | None = None) -> list[dict]
     ):
         add(f"hyperparams.{key}", getattr(a.hyperparams, key), getattr(b.hyperparams, key))
     if task is not None:
-        from .tasks import contract_hash
+        from .tasks import contract_hash, get as get_task
 
-        add("task.contract", contract_hash(task)[:16], contract_hash(task)[:16])
+        # 以前两侧都算 ``contract_hash(task)``，恒等，跨任务的契约差异永远发现不了。
+        hash_a = contract_hash(task)[:16]
+        hash_b = hash_a
+        if b.task_id != a.task_id:
+            try:
+                hash_b = contract_hash(get_task(b.task_id))[:16]
+            except (FileNotFoundError, ValueError):
+                hash_b = None
+        add("task.contract", hash_a, hash_b)
     return diffs
 
 
@@ -79,6 +87,12 @@ def compare(a: RunSpec, b: RunSpec, task: TaskSpec | None = None) -> dict:
         left = report_a.overall.get(key)
         right = report_b.overall.get(key)
         metrics[key] = {"a": left, "b": right, "delta": _delta(left, right)}
+    # 只比 in-sample 会鼓励过拟合：把留出集与泛化集准确率也摆到主表里
+    for label, attr in (("holdout", "holdout"), ("generalization", "generalization")):
+        seg_a, seg_b = getattr(report_a, attr), getattr(report_b, attr)
+        left = seg_a.accuracy if seg_a.total else None
+        right = seg_b.accuracy if seg_b.total else None
+        metrics[f"{label}.intent_accuracy"] = {"a": left, "b": right, "delta": _delta(left, right)}
 
     per_a, per_b = _per_intent(report_a), _per_intent(report_b)
     rows = []
@@ -117,9 +131,37 @@ def compare(a: RunSpec, b: RunSpec, task: TaskSpec | None = None) -> dict:
         },
     }
     diffs = env_diff(a, b, task)
+    if report_a.split_version != report_b.split_version:
+        # 切分算法变过（例如 v1 的 12 条 holdout → v2 的每类 ≥2 条），指标不可直接比
+        diffs.append(
+            {
+                "field": "eval.split_version",
+                "a": report_a.split_version,
+                "b": report_b.split_version,
+            }
+        )
+    def _release(r: EvalReport) -> dict:
+        return r.release_gate.model_dump()
+
     return {
-        "a": {"runId": a.run_id, "status": a.status, "createdAt": a.created_at, "splitVersion": report_a.split_version, "gate": report_a.gate.model_dump(), "holdoutGate": report_a.holdout_gate.model_dump()},
-        "b": {"runId": b.run_id, "status": b.status, "createdAt": b.created_at, "splitVersion": report_b.split_version, "gate": report_b.gate.model_dump(), "holdoutGate": report_b.holdout_gate.model_dump()},
+        "a": {
+            "runId": a.run_id,
+            "status": a.status,
+            "createdAt": a.created_at,
+            "splitVersion": report_a.split_version,
+            "gate": report_a.gate.model_dump(),
+            "holdoutGate": report_a.holdout_gate.model_dump(),
+            "releaseGate": _release(report_a),
+        },
+        "b": {
+            "runId": b.run_id,
+            "status": b.status,
+            "createdAt": b.created_at,
+            "splitVersion": report_b.split_version,
+            "gate": report_b.gate.model_dump(),
+            "holdoutGate": report_b.holdout_gate.model_dump(),
+            "releaseGate": _release(report_b),
+        },
         "metrics": metrics,
         "perIntent": rows,
         "confusion": confusion,

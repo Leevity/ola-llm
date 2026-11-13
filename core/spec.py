@@ -204,6 +204,15 @@ class HyperParams(BaseModel):
     learning_rate: float = Field(1e-4, gt=0)
     max_seq_len: int = Field(2700, ge=64, le=32768)
     lora_rank: int = Field(16, ge=1, le=256)
+    # HF/PEFT 引擎的 LoRA 细节此前写死在 runner 里、不进 HyperParams，
+    # 因此不进指纹：改了 alpha / dropout / target_modules 也不会触发重训。
+    lora_alpha: int = Field(0, ge=0, le=1024)  # 0 = 2 * lora_rank（旧行为）
+    lora_dropout: float = Field(0.05, ge=0.0, le=1.0)
+    target_modules: list[str] = Field(
+        default_factory=lambda: [
+            "q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"
+        ]
+    )
     dtype: Literal["float16", "bfloat16"] = "float16"
     seed: int = 42
     # fixed = 每条样本都 pad 到 max_seq_len（上游 SFTDataset 的行为）；
@@ -215,10 +224,12 @@ class HyperParams(BaseModel):
 
 
 class EvalParams(BaseModel):
-    temperature: float = 0.3
+    # 评测默认贪心解码，与 Playground（temperature=0 / 96 tokens）一致：
+    # 采样会让同一模型同一数据集两次评测得出不同分数，也无法复现线上表现。
+    temperature: float = 0.0
     top_p: float = 0.95
     top_k: int = 50
-    max_new_tokens: int = 60
+    max_new_tokens: int = 96
     seed: int = 42
 
 
@@ -371,7 +382,10 @@ class EvalReport(BaseModel):
     holdout: Generalization = Field(default_factory=Generalization)
     generalization: Generalization = Field(default_factory=Generalization)
     splits: dict[str, int] = Field(default_factory=dict)
-    # gate 只看回测（in-sample）；发布前该看 holdout_gate
+    # gate 只看回测（in-sample），仅用于「学没学会」，不能作为发布依据；
+    # release_gate 才驱动发布：holdout + 泛化集必须都存在且达标。
     gate: GateResult = Field(default_factory=GateResult)
     holdout_gate: GateResult = Field(default_factory=GateResult)
+    release_gate: GateResult = Field(default_factory=GateResult)
+    evaluated_segments: list[str] = Field(default_factory=list)
     params: EvalParams = Field(default_factory=EvalParams)

@@ -247,3 +247,21 @@ def test_spa_fallback_when_frontend_missing(client):
     assert response.status_code in (200, 503)
     if response.status_code == 503:
         assert response.json()["code"] == "FRONTEND_MISSING"
+
+
+def test_cross_site_origin_is_rejected(client):
+    """本地模式也不能让任意网页读写 /api（旧配置 allow_origins=['*'] + 零鉴权）。"""
+    response = client.get("/api/system", headers={"Origin": "https://evil.example"})
+    assert response.status_code == 403
+    assert response.json()["code"] == "CROSS_SITE_FORBIDDEN"
+
+    cross_site = client.get(
+        "/api/system", headers={"Origin": "http://127.0.0.1:5173", "Sec-Fetch-Site": "cross-site"}
+    )
+    assert cross_site.status_code == 403
+
+
+def test_local_origin_is_allowed(client):
+    response = client.get("/api/system", headers={"Origin": "http://127.0.0.1:5173"})
+    assert response.status_code == 200
+    assert response.json()["ok"] is True

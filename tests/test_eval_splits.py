@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from core.eval import aggregate
+from core.eval import SPLIT_VERSION, aggregate
 from core.spec import BaseRef, EngineRef, EvalParams, HealthReport, HyperParams, RunSpec, TaskSpec
 
 from .fixtures import TOOLS, make_task
@@ -51,10 +51,15 @@ def test_three_splits_scored_separately(tmp_path, monkeypatch):
     report = aggregate(backtest, _run(), task, general, holdout)
 
     assert report.splits == {"train": 2, "holdout": 2, "generalization": 1}
-    assert report.split_version == 1
+    assert report.split_version == SPLIT_VERSION
+    assert report.mode == "backtest+holdout+generalization"
+    assert report.evaluated_segments == ["backtest", "holdout", "generalization"]
     assert report.overall["intent_accuracy"] == 0.5
     assert report.holdout.total == 2 and report.holdout.correct == 1
     assert report.generalization.total == 1 and report.generalization.accuracy == 1.0
+    # 回测/泛化再好也不能掩盖留出集不达标：发布门禁必须失败
+    assert report.release_gate.passed is False
+    assert any(x.startswith("holdout:") for x in report.release_gate.failed)
 
 
 def test_gate_covers_backtest_only_and_holdout_gate_is_separate(tmp_path, monkeypatch):
@@ -67,6 +72,10 @@ def test_gate_covers_backtest_only_and_holdout_gate_is_separate(tmp_path, monkey
     assert report.gate.passed is True
     assert report.holdout_gate.passed is False
     assert "intent_accuracy" in report.holdout_gate.failed
+    # 旧口径会把这次判成「可发布」；新口径必须因为泛化集缺失直接拦下
+    assert report.release_gate.passed is False
+    assert "missing:generalization" in report.release_gate.failed
+    assert report.mode == "backtest+holdout"
 
 
 def test_param_errors_land_in_misclassified(tmp_path, monkeypatch):
@@ -92,6 +101,17 @@ def test_holdout_empty_when_dataset_too_small(tmp_path, monkeypatch):
     assert report.holdout_gate.passed is False  # 没有样本 → 不能算「通过」
 
 
+def test_release_gate_passes_only_when_both_segments_clear(tmp_path, monkeypatch):
+    task = _task(tmp_path, monkeypatch)
+    backtest = [_raw("backtest", "file_read", "file_read", {"path": "a.ts"}) for _ in range(4)]
+    holdout = [_raw("holdout", "file_read", "file_read", {"path": "a.ts"}) for _ in range(4)]
+    general = [_raw("generalization", "file_read", "file_read", {"path": "a.ts"}) for _ in range(4)]
+
+    report = aggregate(backtest, _run(), task, general, holdout)
+    assert report.release_gate.passed is True
+    assert report.release_gate.failed == []
+
+
 def test_legacy_report_without_new_fields_loads():
     legacy = {
         "run_id": "old",
@@ -112,7 +132,8 @@ def test_empty_report_shape():
     task = make_task.__wrapped__ if hasattr(make_task, "__wrapped__") else None  # noqa: F841
     report = aggregate([], _run(), None)
     assert report.overall["parse_failure"] == 1.0
-    assert report.split_version == 1
+    assert report.split_version == SPLIT_VERSION
+    assert report.release_gate.passed is False
     json.dumps(report.model_dump(mode="json"))
 
 

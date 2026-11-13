@@ -12,7 +12,8 @@
 * ``param_exact``：**非空参数**样本的参数完全匹配率；
 * ``parse_failure``：无法解析成合法 tool_call 的比例。
 
-``gate`` 按回测算（与历史行为一致）；``holdout_gate`` 才是有发布意义的那一个。
+``gate`` 按回测算（与历史行为一致，仅表示「学没学会」）；``release_gate`` 才驱动发布：
+holdout 与泛化集必须都真实存在且达标，缺一段就判失败，绝不把空集当成 0 分。
 """
 
 from __future__ import annotations
@@ -36,7 +37,8 @@ from .spec import (
 
 TOOL_CALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.S)
 MAX_MISCLASSIFIED = 200
-SPLIT_VERSION = 1
+# 2 = 修正分层切分（每类至少 2 条 holdout）后的评测版本；与 0/1 的 run 不可直接比
+SPLIT_VERSION = 2
 
 
 def parse_tool_call(text: str) -> dict | None:
@@ -186,6 +188,31 @@ def _gate(scored: dict, task: TaskSpec | None) -> GateResult:
     return GateResult(passed=not failed, failed=failed, thresholds=thresholds)
 
 
+def _release_gate(backtest: dict, holdout: dict, general: dict, task: TaskSpec | None) -> GateResult:
+    """发布门禁：只看「没参与训练」的两段，且两者缺一不可。
+
+    旧实现把 ``gate``（训练集回测）当作 done/发布的依据，93.3% 的 in-sample 分数
+    因此能一路绿灯；而 holdout 只有 12 条、泛化集为 0 条时也没人拦。
+    """
+    if task is None:
+        return GateResult()
+    checks = task.checks
+    thresholds = {
+        "min_intent_accuracy": checks.min_intent_accuracy,
+        "min_param_exact": checks.min_param_exact,
+        "max_parse_failure": checks.max_parse_failure,
+    }
+    failed: list[str] = []
+    for name, scored in (("holdout", holdout), ("generalization", general)):
+        if scored["total"] == 0:
+            failed.append(f"missing:{name}")
+            continue
+        failed.extend(f"{name}:{item}" for item in _gate(scored, task).failed)
+    if backtest["overall"]["parse_failure"] > checks.max_parse_failure:
+        failed.append("backtest:parse_failure")
+    return GateResult(passed=not failed, failed=failed, thresholds=thresholds)
+
+
 def aggregate(
     raw_rows: list[dict],
     run: RunSpec,
@@ -199,9 +226,17 @@ def aggregate(
     holdout = _score(holdout_rows or [], kind)
     general = _score(generalization_rows or [], kind)
 
+    segments = ["backtest"]
+    if holdout["total"]:
+        segments.append("holdout")
+    if general["total"]:
+        segments.append("generalization")
+
     return EvalReport(
         run_id=run.run_id,
         split_version=SPLIT_VERSION,
+        mode="+".join(segments),
+        evaluated_segments=segments,
         overall=backtest["overall"],
         per_intent=[
             PerIntent(
@@ -225,6 +260,7 @@ def aggregate(
         },
         gate=_gate(backtest, task),
         holdout_gate=_gate(holdout, task),
+        release_gate=_release_gate(backtest, holdout, general, task),
         params=run.eval,
     )
 

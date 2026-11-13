@@ -70,3 +70,18 @@ def test_train_never_empty(ratio):
     rows = _rows({"a": 6, "b": 6})
     train, _holdout = split_rows(rows, ratio=ratio, seed=9)
     assert train
+
+
+def test_small_intents_still_get_holdout_coverage():
+    """51 类 × 3~17 条的真实分布：每个可切分的类都必须进留出集，且每类 ≥ 1 条。"""
+    per_label = {f"tool_{i}": count for i, count in enumerate([3, 4, 5, 8, 10, 17] * 8)}
+    rows = _rows(per_label)
+    train, holdout = split_rows(rows, ratio=0.1, seed=42)
+
+    def labels(items):
+        return [r["conversations"][-1]["tool_calls"][0]["function"]["name"] for r in items]
+
+    assert len(train) + len(holdout) == len(rows)
+    assert set(labels(holdout)) == set(per_label), "长尾意图不能被整类排除在留出集外"
+    assert len(holdout) > len(per_label), "每类至少应切出 1 条，而不是只有大类各 1 条"
+    assert min(sum(1 for x in labels(train) if x == name) for name in per_label) >= 2

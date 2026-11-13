@@ -98,8 +98,8 @@ def evaluate() -> int:
     run = runner_mod._read_run()
     run_dir = runner_mod.RUN_DIR
     params = run.get("eval", {})
-    max_new = int(params.get("max_new_tokens", 60))
-    temperature = float(params.get("temperature", 0.3))
+    max_new = int(params.get("max_new_tokens", 96))
+    temperature = float(params.get("temperature", 0.0))
     top_p = float(params.get("top_p", 0.95))
     top_k = int(params.get("top_k", 50))
     seed = int(params.get("seed", 42))
@@ -133,12 +133,14 @@ def evaluate() -> int:
     from core.eval import parse_tool_call
 
     raw_path = os.path.join(run_dir, "eval_raw.jsonl")
-    mods["setup_seed"](seed)
     started = time.time()
     failures = 0
 
     with open(raw_path, "w", encoding="utf-8") as raw:
         for index, (kind, source_file, row_index, row) in enumerate(jobs, start=1):
+            # 每条样本单独定种：只在开头 setup_seed 一次时，样本顺序/数量一变，
+            # 后面所有抽样结果都跟着变，分数不可复现。
+            mods["setup_seed"](seed + index)
             g_name, g_args = _gold(row)
             text = next(
                 (m.get("content", "") for m in row["conversations"] if m.get("role") == "user"),

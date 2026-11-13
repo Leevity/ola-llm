@@ -24,15 +24,20 @@ def hf_base_dir(run: RunSpec, config: StudioConfig) -> Path | None:
     原生 ``.pth`` 的 run 里 ``base.tokenizer_path`` 指向 minimind 的 ``model/``（只有 tokenizer，
     没有 config.json），不能直接当 HF 底座用；优先取底座登记目录，其次 config 的默认目录。
     """
-    candidates = [run.base.tokenizer_path, str(config.minimind_model_dir)]
+    candidates = [
+        run.base.tokenizer_path,
+        os.environ.get("MINIMIND_STUDIO_HF_BASE"),
+        str(config.minimind_model_dir),
+        str(paths.REPO_ROOT.parent / "models" / "minimind-3"),
+        str(paths.expand_home("~/models/minimind-3")),
+    ]
     for value in candidates:
         if not value:
             continue
         path = paths.expand_home(value)
         if (path / "config.json").exists():
             return path
-    fallback = Path(r"D:\llm\models\minimind-3")
-    return fallback if (fallback / "config.json").exists() else None
+    return None
 
 
 def export_cmd(run: RunSpec, config: StudioConfig, formats: list[str]) -> dict:

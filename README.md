@@ -12,20 +12,30 @@
 ## 快速开始
 
 ```bat
+:: Windows
 start.bat
+```
+```bash
+# macOS / Linux
+chmod +x start.sh && ./start.sh
 ```
 
 它会创建 `.venv`、装依赖、做环境自检、构建前端，然后打开 <http://127.0.0.1:8730>。
+也可直接用 `python -m server.app`（需先 `pip install -e .`）。
 
-首次使用需要三样东西：
+首次使用需要三样东西（**没有固定盘符要求**）：
 
-1. **minimind 上游仓库**（只读依赖，不修改）：默认 `D:\llm\minimind`，写进 `%USERPROFILE%\.minimind-studio\config.yaml` 的 `minimind_repo`。
-2. **底座权重**：`models` 页登记 `D:\llm\models\minimind-3`（linked，不复制），再点「转原生 .pth」（产物落在 HOME 的 `exports/native/`，不写进上游仓库）。
+1. **minimind 上游仓库**（只读依赖，不修改）：把路径写进 `~/.minimind-studio/config.yaml` 的
+   `minimind_repo`，或设 `MINIMIND_STUDIO_REPO`。留空会自动探测仓库同级 `../minimind`、`~/minimind`。
+2. **底座权重**：`models` 页登记本地的 HF 格式 `minimind-3` 目录（linked，不复制），再点「转原生 .pth」。
+   合并导出需要 HF 目录时，会依次查 `run.base.tokenizer_path`、`MINIMIND_STUDIO_HF_BASE`、同级 `../models/minimind-3`。
 3. **训练数据**：任务页建任务 → 数据集页模板展开 / 导入 jsonl / LLM 合成 → 审核 → build。
+   历史 371 条在 `legacy/data/sft_router.jsonl`；**建议导入补齐带参样本后的
+   `legacy/data/sft_router_v2.jsonl`**（见下方「参数抽取与上下文预算」）。
 
 ## 目录约定
 
-数据都在 `%USERPROFILE%\.minimind-studio`（可用 `MINIMIND_STUDIO_HOME` 覆盖）：
+数据都在 `~/.minimind-studio`（Windows 为 `%USERPROFILE%\.minimind-studio`，可用 `MINIMIND_STUDIO_HOME` 覆盖）：
 
 ```
 config.yaml
@@ -63,7 +73,7 @@ python -m core.cli infer  --run 20261026-1827-6773 --prompt "帮我看一下 REA
 python -m core.cli compare --a 20261026-1827-6773 --b 20261026-1900-2a3e [--json]
 python -m core.cli schema --task ola-intent-router             :: 从数据推导工具参数 schema
 python -m core.cli mistakes --run 20261026-1827-6773 --requeue  :: 错例回灌审核队列
-python -m core.cli models --add D:\llm\models\minimind-3
+python -m core.cli models --add ~/models/minimind-3
 ```
 
 ## 体检门禁（`health.json`）
@@ -75,14 +85,16 @@ python -m core.cli models --add D:\llm\models\minimind-3
 | `conflict.duplicate` | block | 同一句话有 ≥2 个不同标注 |
 | `parse.target` | block | 目标无法解析成 `{name, arguments}`，或参数不是 dict |
 | `parse.tool` | block | 目标工具不在任务契约的工具表里 |
-| `tokenizer.consistency` | block | 体检/训练/评测用的 tokenizer sha256 不一致 |
+| `tokenizer.consistency` | block | 体检 tokenizer 与**底座声明目录**的 sha256 不一致（不再是自己跟自己比） |
 | `coverage.intent` | warn | 某意图样本数为 0，或 < `min_per_intent_samples` |
 | `coverage.params` | warn | 需要抽参的样本里带齐参数的比例 < 50% |
-| `schema.parameters` / `schema.type` | warn | 数据里出现的参数名/类型与 `tools.json` 声明不符 |
-| `schema.catalog` | warn | catalog 声明的工具与 `tools.json` 有出入 |
+| `coverage.param_names` | warn | 有参数名样本 < 10 条（64M 模型学不会只出现 1~2 次的参数） |
+| `schema.parameters` | pass / block | 精简契约 + 完整 schema 存档 → pass；两者皆无且有带参样本 → **block** |
+| `schema.type` / `schema.catalog` | warn | 参数类型冲突 / catalog 与工具表有出入 |
+| `eval.splits` / `eval.generalization` | warn | holdout 为空或覆盖不足、泛化集缺失/有缺额/仅模板变体 |
 | `balance.ratio` / `unknown.ratio` | warn | 长尾（最多类 > 5× 最少类）/ unknown 占比 < 3% |
 
-后两项不是独立检查，是 `check_coverage` 里的条件告警：**只在触发时才出现在报告里**，
+后三项不是独立检查，是 `check_coverage` 里的条件告警：**只在触发时才出现在报告里**，
 全绿时不会留下条目 —— 所以一份干净报告的 check 条数比上表的行数少。
 
 `verdict == "block"` 时 `POST /api/runs` 返回 **422** 并附完整报告，不会创建 run。
@@ -91,24 +103,50 @@ python -m core.cli models --add D:\llm\models\minimind-3
 写这份工具的直接原因：371 条历史数据在 `max_seq_len=1200` 下 **全部样本的 assistant 目标被截空**，
 训练 loss 不降；而意图准确率 93% 的同时**参数完全匹配只有 4.6%**。两条都被做成了红灯。
 
+## 参数抽取与上下文预算（重要取舍）
+
+`templates/tool-call-router/tools.json` 是 64M 模型在 `max_seq_len=2900` 下的**精简契约**
+（只有 `name` + 短 `description`）。实测：内联参数名列表会让 tools 表从 2295 tokens 涨到
+3139，完整 JSON Schema 更到 5293 —— 两者都会把 assistant 目标挤出窗口，体检
+`length.budget` 直接 block。**不要顺手把 schema 贴回 tools.json**。
+
+- 完整契约（51 个工具，含 `properties` / `required`）存档在 `docs/tool-contract-full.json`，
+  供导出、人工核对或将来换更大底座时使用；精简表与完整表的工具名必须一致。
+- 参数抽取能力靠**带参样本**教。运行 `python tools/augment_router_data.py` 会从
+  `legacy/scripts/build_router_data.py` 的例句/参数样例出发替换参数值，生成
+  `legacy/data/sft_router_v2.jsonl`：762 条、带参 62.6%、52 个实际用到的参数名每个 ≥12 条
+  （原始 371 条里带参仅 86 条、多数参数名只出现 1~2 次）。tools 表保持精简版不变。
+- 完整契约里另有 20 个声明了、但从未在任何例句出现过的参数（`hidden` / `maxDepth` /
+  `timeout` …）。脚本不为它们硬造句子，只输出清单；业务需要时应补真实例句。
+- 想根治参数抽取，下一步是换更长上下文的底座，或把「51 类路由 + 槽位抽取」拆成两阶段；
+  继续调 `epochs` / `learning_rate` 收益有限。
+
 ## 微调方式
 
 只支持 **LoRA**，没有全量微调开关：两个引擎都无条件冻结非 LoRA 参数。
-HF 引擎的 `lora_alpha`（= 2×rank）、`lora_dropout`（0.05）、`target_modules`（q/k/v/o/gate/up/down）
-是写死在 `hf_peft_runner.py` 里的，不进 `HyperParams` 也就进不了指纹 —— 要开放得先加字段
-并 bump `FINGERPRINT_VERSION`，否则历史 run 的幂等复用会失效。
+`lora_alpha`（0 = 2×rank）、`lora_dropout`、`target_modules` 都是 `HyperParams` 字段，
+HF 引擎从 `run.yaml` 读取，**进指纹**：改了会触发新 run，不会复用旧权重。
+指纹版本 `FINGERPRINT_VERSION = 2`（`core/fingerprints.py`），涵盖 chat template 内容、
+tokenizer 文件组合 sha、LoRA 细节、评测解码参数；升级指纹 schema 时必须 bump 它。
 
 ## 评测三段（必须分开看）
 
 回测、留出、泛化三段分开报 —— 混在一起会掩盖两种最常见的问题：
 
 - `overall`（**训练集回测**，in-sample）：只看「学没学会」，指标天然虚高；
-- `holdout`：数据集内按意图分层抽 10% 出来的**留出集**，看有没有过拟合；
+- `holdout`：按意图分层切出的**留出集**，每个可切分的意图至少 2 条（v2 切分），看有没有过拟合；
 - `generalization`：模板/LLM 造的**新说法**，看换个说法还认不认得。
 
 每段都算三项指标：`intent_accuracy`、`param_exact`（只统计需要抽参的样本）、`parse_failure`。
-`gate` 沿用历史语义只看回测；**发布前该看 `holdout_gate`**，两者各用自己的阈值。
-新报告 `split_version=1`；旧 `eval.json` 是 0，前端会标注「旧版本未做 holdout，指标不可比」。
+`gate` 沿用历史语义只看回测，**不能作为发布依据**；`holdout_gate` 看留出集；
+`release_gate` 才是发布门禁：holdout 与泛化集必须都真实存在且达标，缺一段直接
+`missing:holdout` / `missing:generalization`，绝不把空集当 0 分。`POST /api/runs/{id}/publish`
+会拦未通过门禁的 run（返回 422 `RELEASE_GATE_BLOCKED`），确需发实验产物可传 `force=true`。
+报告里的 `mode` / `evaluated_segments` 只列真正评过的段，不再谎报包含泛化集。
+
+新报告 `split_version=2`（v1 是「≥10 条的类各抽 1 条」的退化切分，v0 是旧版全量回测）；
+`compare` 会把 `eval.split_version` 差异列进 `envDiff`，并把 holdout / 泛化准确率一起摆进主指标表。
+评测解码默认贪心（temperature=0 / 96 tokens），与 Playground 一致；逐样本定种，两次评测可复现。
 
 此外还有 `per_intent`、`confusion`、`misclassified`（含模型原始输出，最多 200 条）。
 
@@ -166,13 +204,18 @@ GET    /api/publish?runId=&kind=  GET /api/publish/{jobId}  POST /api/publish/{j
 
 ## 安全与边界
 
-- 默认只监听 `127.0.0.1`；`host` 改成其它地址时强制 `Authorization: Bearer <token>`（401）。
+- 默认只监听 `127.0.0.1`；`host` 改成其它地址时强制 `Authorization: Bearer <token>`（401，常量时间比较）。
+  本地模式同样不接受跨站请求：非回环 `Origin` / `Sec-Fetch-Site: cross-site` 一律 403，
+  CORS 只放行回环同源与 Vite 开发端口（不再 `allow_origins=["*"]`）。
 - 单 GPU 串行：一次只跑一个 run，其余排队（`config.yaml → max_queue`，默认 8）。
+  重启时排队中的 run 重新入队**并立即拉起**，不会僵死；中断中的标 `failed(INTERRUPTED)`。
+- train / probe / eval / infer 都有子进程超时（`*_timeout_s`），超时标 `failed(TIMEOUT)` 而不是永久挂住；
+  子进程日志与事件统一脱敏，token 不会进 `events.jsonl` / `console.log`。
 - 训练/评测/导出/转换/推理都在独立子进程，取消 = 杀进程树；OOM 不会带崩服务。
-- 指纹（task 契约 + 数据 + 底座 + 超参 + 引擎）相同的已完成 run 直接复用。
+- 指纹（task 契约 + chat template + 数据 + 底座/tokenizer + 超参 + LoRA 细节 + 评测解码 + 引擎）相同的已完成 run 直接复用。
 - 服务重启把中断的 run 标成 `failed(INTERRUPTED)`，**排队中的 run 重新入队**，不自动烧卡，UI 给「续训」按钮。
 - `tools.json` 的 schema 只从数据推导 + 展示 + 体检告警，**不回写**：写回会改变 `tools_sha256`，
-  让历史 run 的指纹失效、幂等复用失效。
+  让历史 run 的指纹失效、幂等复用失效。完整 schema 单独存档在 `docs/tool-contract-full.json`。
 - `chat.template` 不是 `auto` 时按任务目录里的 jinja 文件覆盖底座模板，并固化进 run 目录，
   体检 / 训练 / 评测三处用同一份渲染。
 - `pad_strategy` 默认 `fixed`（每条样本 pad 到 `max_seq_len`，与上游 `SFTDataset` 一致）；
@@ -182,18 +225,20 @@ GET    /api/publish?runId=&kind=  GET /api/publish/{jobId}  POST /api/publish/{j
 ## 开发
 
 ```bat
-python -m pytest                       :: core 单测 + API 契约（不需要 GPU）
-python tools\verify_s1.py              :: 371 条数据的体检断言
+python -m pytest                       :: core 单测 + API 契约 + 数据契约（不需要 GPU）
+python tools\augment_router_data.py    :: 重建完整契约存档 + 扩充带参样本（可重复运行）
+python tools\verify_s1.py              :: 导入 v2 数据后的体检断言
 python tools\verify_s3_api.py          :: 全部接口冒烟
 python tools\verify_s5_golden.py       :: 导出 → manifest → zip
-python tools\verify_e2e.py             :: 起服务后跑真实 HTTP：SSE 补发 / 409 / 取消 / 导出
+python tools\verify_e2e.py             :: 起服务后跑真实 HTTP：SSE 补发 / 排队 / 取消 / 导出
 cd web && npm run dev                  :: 前端热更新（/api 反代到 8730）
 ```
 
-CI（`.github/workflows/ci.yml`）跑两件事：`pip install -e ".[test]" && python -m pytest -q`，以及
-`cd web && npm install && npm run build`。
+CI（`.github/workflows/ci.yml`）跑三件事：`pip install -e ".[test]" && python -m pytest -q`
+（含数据契约可复现检查）、`cd web && npm install && npm run build`、以及真起一次 uvicorn 的
+`api-smoke`（统一 404 信封、跨站 403）。真训练 / GGUF / 发布因需要 GPU 与外部资产，仍靠本地验收脚本。
 
-不修改上游 `D:\llm\minimind`，也不回写任何其它仓库。
+不修改上游 minimind 仓库，也不回写任何其它仓库。
 
 ---
 
@@ -206,10 +251,10 @@ CI（`.github/workflows/ci.yml`）跑两件事：`pip install -e ".[test]" && py
 
 | 依赖 | 位置 | 说明 |
 |---|---|---|
-| 上游训练代码 | `D:\llm\minimind`（可由 `minimind_repo` 配置） | jingyaogong/minimind，只读引用，子进程动态加载其 `model/`、`dataset/lm_dataset.py`、`trainer/` |
-| 底座权重 | `D:\llm\models\minimind-3` | HF 格式 64M 模型约 134 MB，在模型页登记后转原生 `.pth` |
+| 上游训练代码 | 任意目录，`minimind_repo` / `MINIMIND_STUDIO_REPO` 指定 | jingyaogong/minimind，只读引用，子进程动态加载其 `model/`、`dataset/lm_dataset.py`、`trainer/`；留空自动探测 |
+| 底座权重 | 本地 HF 目录，`models` 页登记 | minimind-3 约 134 MB，登记后转原生 `.pth` |
 | 训练产物 | `out/*.pth`、`checkpoints/*.pth` | 数百 MB，不入库，可按上文流程重新转换 / 训练生成 |
-| 运行时数据 | `%USERPROFILE%\.minimind-studio` | tasks / runs / exports / dist / index.sqlite |
+| 运行时数据 | `~/.minimind-studio` | tasks / runs / exports / dist / index.sqlite |
 
 ### `legacy/`
 
@@ -221,6 +266,7 @@ CI（`.github/workflows/ci.yml`）跑两件事：`pip install -e ".[test]" && py
 |---|---|
 | `scripts/build_router_data.py` | 51 个工具的模板展开，生成 371 条工具调用样本；逻辑已迁入 `core/build/template.py` |
 | `data/sft_router.jsonl` | 那 371 条样本，是体检门禁与三段评测的初始输入 |
+| `data/sft_router_v2.jsonl` | 补齐带参样本后的 762 条（由 `tools/augment_router_data.py` 生成），**推荐导入这一份** |
 | `scripts/convert_hf_to_torch_router.py` | HF safetensors → 原生 MiniMind `.pth`；对应现在的「转原生」接口 |
 | `test_router.py` / `test_router_lora.py` | 底座与 LoRA 微调后的手工推理验证 |
 | `eval_router_backtest.py` | 全样本回测：意图分类准确率与参数完全匹配率 |
@@ -229,12 +275,13 @@ CI（`.github/workflows/ci.yml`）跑两件事：`pip install -e ".[test]" && py
 当时测得的事实基线：意图准确率 93.3%，而参数完全匹配仅 4.6%；`max_seq_len=1200` 时全部样本的
 assistant 目标被截成空、loss 不降，修正到 2900 后才复现。这两条正是本仓库体检门禁、三段评测与
 数据工程闭环的立项原因。另一个未解决的问题是 51 个工具全部缺 `parameters`、带参样本偏少 —— 这是
-数据侧瓶颈，不是超参能修的。
+数据侧瓶颈，不是超参能修的：现已补出 `sft_router_v2.jsonl`（52 个实际参数名每个 ≥12 条样本）
+与完整契约存档 `docs/tool-contract-full.json`，但**正式环境尚未跑过带三段评测的 30 epochs 完整训练**。
 
 ### `docs/`
 
-两份实施前的决策记录，建议按序阅读：
-
+- `tool-contract-full.json` — 51 个工具的完整 JSON Schema（含 `properties` / `required`）。
+  因 64M 模型上下文预算不放进训练 prompt，只作契约存档。
 - `01-implementation-plan-s1-s5.md` — 完整实施方案：架构、进程模型、数据契约、API、双引擎、验证矩阵与产品决策。
 - `02-feature-completion-plan.md` — P0/P1/P2 补全计划：代码事实基线、评测可信度、排队与导出作业、工程化清理。
 

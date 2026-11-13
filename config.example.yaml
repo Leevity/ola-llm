@@ -1,13 +1,24 @@
-# MiniMind Studio 本地服务配置（复制为 %USERPROFILE%\.minimind-studio\config.yaml）
+# MiniMind Studio 本地服务配置（复制到 ~/.minimind-studio/config.yaml）
+# 所有路径都支持 ~ 展开；留空时程序会自动探测，不依赖任何固定盘符。
 host: 127.0.0.1
 port: 8730
-# host 不是 127.0.0.1/localhost 时必须提供 token（或设置 MINIMIND_STUDIO_TOKEN）
+# host 不是 127.0.0.1/localhost/::1 时必须提供 token（或设置 MINIMIND_STUDIO_TOKEN）
 token: null
-# minimind 上游仓库（只读依赖）
-minimind_repo: D:\llm\minimind
-# llama.cpp 仓库（仅 GGUF 导出需要），例如 D:\tools\llama.cpp
+
+# minimind 上游仓库（只读依赖）。留空则按以下顺序探测：
+#   MINIMIND_STUDIO_REPO → 仓库同级 ../minimind → 仓库内 ./minimind → ~/minimind
+minimind_repo: ""
+# llama.cpp 仓库（仅 GGUF 导出需要），例如 ~/tools/llama.cpp
 llama_cpp_dir: null
-# 单 GPU 串行队列，长度固定为 1
+
+# 单 GPU 串行执行；队列长度上限
 max_workers: 1
-# 训练/评测子进程用的 python，默认与当前解释器一致
+max_queue: 8
+# 训练/评测/推理子进程用的 python，默认与当前解释器一致
 python: null
+
+# 子进程超时（秒）；0 表示不限制
+infer_timeout_s: 300
+probe_timeout_s: 600
+train_timeout_s: 14400
+eval_timeout_s: 3600

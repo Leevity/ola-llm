@@ -73,6 +73,11 @@ class JobManager:
         for spec in sorted(queued, key=lambda s: s.created_at):
             with self._lock:
                 self._queue.append(spec.run_id)
+        # 关键：恢复出来的队列必须有人拉起。以前只在 work() 的 finally 里 _pump()，
+        # 若重启时只有排队 run（没有正在跑的），队列会永久僵死，新提交也解不开。
+        # 仅在服务已 start（有事件循环）时拉起，CLI/单测直接调 recover 只恢复状态。
+        if self._loop is not None:
+            self._pump()
 
     # -- 状态 -------------------------------------------------------------- #
     def active(self) -> dict | None:
@@ -185,6 +190,11 @@ class JobManager:
 
     # -- 内部 -------------------------------------------------------------- #
     def _enqueue(self, run_id: str, task: tasks_pkg.TaskSpec, *, resume: bool) -> None:
+        # 防御：队列里有人却没人执行（恢复失败 / 意外中断）时先拉起，避免新 run 排队后永远不动
+        with self._lock:
+            stale = self._loop is not None and bool(self._queue) and not self._pipelines
+        if stale:
+            self._pump()
         with self._lock:
             busy = any(
                 True
@@ -273,7 +283,10 @@ class JobManager:
                 spec = runs_pkg.load(run_id)
                 task = tasks_pkg.get(spec.task_id)
             except FileNotFoundError as exc:
-                runs_pkg.append_log(run_id, f"[queue] 跳过：{exc}")
+                try:
+                    runs_pkg.append_log(run_id, f"[queue] 跳过：{exc}")
+                except OSError:
+                    pass
                 continue
             if spec.status != "queued":
                 continue

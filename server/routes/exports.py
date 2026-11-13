@@ -37,6 +37,8 @@ class PublishPayload(BaseModel):
     tokenEnv: str = "HF_TOKEN"
     private: bool = True
     version: str | None = None
+    # 显式跳过发布门禁（仅用于实验性产物）；仍会写进 manifest 以便追溯
+    force: bool = False
 
 
 # --------------------------------------------------------------------------- #
@@ -175,6 +177,21 @@ def publish(run_id: str, payload: PublishPayload, request: Request):
     problems = publish_pkg.verify_manifest(manifest, spec.dir())
     if problems:
         return fail("MANIFEST_INVALID", "发布前校验未通过", 422, {"problems": problems})
+
+    # 发布门禁只看 holdout + 泛化集，不再让训练集回测的 in-sample 分数一路绿灯。
+    release_gate = manifest.get("release_gate") or {}
+    if not payload.force and not release_gate.get("passed"):
+        failed = release_gate.get("failed") or ["缺少三段评测报告（split_version < 2）"]
+        return fail(
+            "RELEASE_GATE_BLOCKED",
+            "未通过发布门禁：" + "、".join(str(x) for x in failed),
+            422,
+            {
+                "failed": failed,
+                "evaluatedSegments": manifest.get("evaluated_segments", []),
+                "hint": "补齐 holdout / 泛化集并达标后再发布；确需发布实验产物可传 force=true",
+            },
+        )
 
     publish_pkg.write_manifest(spec, task, version=payload.version)
     job = jobs_pkg.start_job(

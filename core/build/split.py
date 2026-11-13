@@ -4,12 +4,16 @@
 只在评测时用、不参与训练；切分完全确定（同 ``rows + ratio + seed`` → 同一结果），
 所以重复 build 不会让数据集漂移。
 
-保护规则：每个意图至少留 ``min_train_per_intent`` 条在训练集里，样本太少
-（``n < 4``）的意图一律不切出 holdout —— 宁可没有 holdout，也不要训练集被抽空。
+保护规则：每个意图至少留 ``min_train_per_intent`` 条在训练集里；同时每个可切分的
+意图**至少切 ``min_holdout_per_intent`` 条**。旧实现用 ``int(count * ratio)`` 且要求
+``min_train_per_intent=4``，在 51 类 × 3~17 条的数据上退化成「只有 ≥10 条的类各切 1 条」
+（371 条只切出 12 条、39 类零覆盖），holdout 门禁在统计上完全没有意义。改为向上取整 +
+每类下限后，小类也能进留出集，且训练集仍不会被抽空。
 """
 
 from __future__ import annotations
 
+import math
 import random
 from collections import defaultdict
 from pathlib import Path
@@ -31,7 +35,8 @@ def split_rows(
     rows: list[dict],
     ratio: float = 0.1,
     seed: int = 42,
-    min_train_per_intent: int = 4,
+    min_train_per_intent: int = 2,
+    min_holdout_per_intent: int = 2,
 ) -> tuple[list[dict], list[dict]]:
     """按标签分层切出 holdout，返回 ``(train, holdout)``；两侧都保持原始顺序。"""
     if not rows or ratio <= 0:
@@ -45,9 +50,10 @@ def split_rows(
     for label in sorted(groups, key=str):
         indices = groups[label]
         count = len(indices)
-        if count < min_train_per_intent + 1:
+        cap = count - min_train_per_intent
+        if cap <= 0:
             continue
-        take = min(int(count * ratio), count - min_train_per_intent)
+        take = min(max(min_holdout_per_intent, math.ceil(count * ratio)), cap)
         if take <= 0:
             continue
         shuffled = list(indices)

@@ -137,17 +137,22 @@ def train(probe: bool = False, resume: bool = False) -> int:
     if resume and os.path.isdir(adapter_dir):
         model = PeftModel.from_pretrained(model, adapter_dir, is_trainable=True)
     else:
-        # 只支持 LoRA，没有全量微调开关；且 alpha / dropout / target_modules 是写死的，
-        # 不进 HyperParams 也就进不了指纹 —— 想改得先加字段并 bump FINGERPRINT_VERSION。
+        # LoRA 细节全部来自 run.yaml 的 HyperParams，因此进指纹：改了就会触发新 run。
+        rank = int(hp.get("lora_rank", 16))
+        alpha = int(hp.get("lora_alpha") or 0) or rank * 2
+        dropout = float(hp.get("lora_dropout", 0.05))
+        targets = hp.get("target_modules") or [
+            "q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"
+        ]
         model = get_peft_model(
             model,
             LoraConfig(
-                r=int(hp.get("lora_rank", 16)),
-                lora_alpha=int(hp.get("lora_rank", 16)) * 2,
-                lora_dropout=0.05,
+                r=rank,
+                lora_alpha=alpha,
+                lora_dropout=dropout,
                 bias="none",
                 task_type="CAUSAL_LM",
-                target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+                target_modules=list(targets),
             ),
         )
     model.to(device)
@@ -305,6 +310,8 @@ def evaluate() -> int:
 
     run = _read_run()
     params = run.get("eval", {})
+    temperature = float(params.get("temperature", 0.0))
+    seed = int(params.get("seed", 42))
     from core.paths import expand_home
 
     base_dir = str(expand_home(run["base"]["path"]))
@@ -334,6 +341,10 @@ def evaluate() -> int:
     with open(os.path.join(RUN_DIR, "eval_raw.jsonl"), "w", encoding="utf-8") as raw:
         for cursor, (kind, source_file, row_index, row) in enumerate(jobs):
             index = cursor + 1
+            # 与 minimind 引擎一致：逐样本定种，评测可复现；默认贪心解码与 Playground 对齐
+            torch.manual_seed(seed + index)
+            if torch.cuda.is_available():
+                torch.cuda.manual_seed_all(seed + index)
             messages, tools = _messages(row)
             prompt = tokenizer.apply_chat_template(
                 [m for m in messages if m.get("role") in ("system", "user")],
@@ -342,16 +353,21 @@ def evaluate() -> int:
                 tools=tools,
             )
             inputs = tokenizer(prompt, return_tensors="pt").to(device)
-            with torch.no_grad():
-                out = model.generate(
-                    **inputs,
-                    max_new_tokens=int(params.get("max_new_tokens", 60)),
-                    do_sample=True,
-                    temperature=float(params.get("temperature", 0.3)),
-                    top_p=float(params.get("top_p", 0.95)),
-                    top_k=int(params.get("top_k", 50)),
-                    pad_token_id=tokenizer.pad_token_id or tokenizer.eos_token_id,
+            gen_kwargs = {
+                "max_new_tokens": int(params.get("max_new_tokens", 96)),
+                "do_sample": temperature > 0,
+                "pad_token_id": tokenizer.pad_token_id or tokenizer.eos_token_id,
+            }
+            if temperature > 0:
+                gen_kwargs.update(
+                    {
+                        "temperature": temperature,
+                        "top_p": float(params.get("top_p", 0.95)),
+                        "top_k": int(params.get("top_k", 50)),
+                    }
                 )
+            with torch.no_grad():
+                out = model.generate(**inputs, **gen_kwargs)
             text = tokenizer.decode(out[0][inputs["input_ids"].shape[1] :], skip_special_tokens=False)
             gold = _gold(row)
             raw.write(

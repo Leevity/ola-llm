@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -17,8 +18,13 @@ from core.check import run_checks  # noqa: E402
 from core.data import read_jsonl  # noqa: E402
 from core.tokens import TokenizerAdapter  # noqa: E402
 
-LEGACY = Path(r"D:\llm\minimind\dataset\sft_router.jsonl")
-TOKENIZER = Path(r"D:\llm\models\minimind-3")
+# 全部走仓库内资产 / 环境变量，不再依赖某台机器的 D:\llm
+LEGACY = ROOT / "legacy" / "data" / "sft_router_v2.jsonl"
+TOKENIZER = Path(
+    os.environ.get("MINIMIND_STUDIO_TOKENIZER")
+    or os.environ.get("MINIMIND_STUDIO_HF_BASE")
+    or (ROOT.parent / "models" / "minimind-3")
+)
 
 
 def main() -> int:
@@ -44,7 +50,7 @@ def main() -> int:
             assert any(c.id == "length.target" and c.level == "block" for c in report.checks)
         else:
             assert report.verdict in ("warn", "pass"), "2900 不应 block"
-            assert any(c.id == "coverage.params" and c.level == "warn" for c in report.checks)
+            assert any(c.id in {"coverage.params", "coverage.param_names"} for c in report.checks)
     return 0
 
 

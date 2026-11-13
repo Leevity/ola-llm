@@ -1,7 +1,7 @@
 """本地模型库：登记、校验、删除底座。
 
 一张 ``models/index.json`` 记录所有底座；权重可以在 HOME 内，也可以用 ``linked`` 指向
-``D:\\llm\\models\\minimind-3`` 这类外部目录（不复制 122 MB 的权重）。
+任意外部目录（例如 ``~/models/minimind-3``），不复制 122 MB 的权重。
 """
 
 from __future__ import annotations

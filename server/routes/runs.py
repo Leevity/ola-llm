@@ -284,10 +284,6 @@ async def run_events(run_id: str, request: Request):
         queue = bus.subscribe(run_id)
         try:
             history = bus.history(run_id, after=after)
-            if not history and after > 0:
-                from server.events import load_events
-
-                history = [e for e in load_events(run_id) if int(e.get("seq", 0)) > after]
             sent = after
             for event in history:
                 sent = max(sent, int(event.get("seq", 0)))
@@ -315,11 +311,13 @@ async def run_events(run_id: str, request: Request):
                     "failed",
                     "cancelled",
                 }:
-                    if event.get("t") == "stage":
-                        yield _sse({"t": "end", "stage": event.get("stage"), "seq": sent + 1})
-                        return
-                    if event.get("t") == "done":
-                        return
+                    # 所有终态都必须显式发 end 并关闭流；否则前端读完流会当成断线
+                    # 再重连一次（服务端此时才补发 end），造成「成功后又连一次」。
+                    stage = event.get("stage")
+                    if not isinstance(stage, str) or stage not in {"done", "failed", "cancelled"}:
+                        stage = "failed" if event.get("t") == "error" else "done"
+                    yield _sse({"t": "end", "stage": stage, "seq": sent + 1})
+                    return
         finally:
             bus.unsubscribe(run_id, queue)
 

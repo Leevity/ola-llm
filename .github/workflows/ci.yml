@@ -19,6 +19,41 @@ jobs:
           pip install -e ".[test]"
       - name: Pytest
         run: python -m pytest -q
+      - name: Data contract is reproducible
+        run: |
+          python tools/augment_router_data.py
+          python -m pytest -q tests/test_router_dataset.py
+
+  api-smoke:
+    # 真起一次 uvicorn，覆盖 TestClient 测不到的：启动、统一 404 信封、跨站拦截
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[test]"
+      - name: Start service and probe API contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m server.app --host 127.0.0.1 --port 8730 > /tmp/studio.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8730/api/system > /tmp/system.json 2>/dev/null; then break; fi
+            sleep 1
+          done
+          python -c 'import json; d=json.load(open("/tmp/system.json")); assert d["ok"] is True, d'
+          code=$(curl -s -o /tmp/404.json -w '%{http_code}' http://127.0.0.1:8730/api/definitely-missing)
+          test "$code" = "404"
+          python -c 'import json; d=json.load(open("/tmp/404.json")); assert d["ok"] is False and d["code"] == "NOT_FOUND", d'
+          code=$(curl -s -o /dev/null -w '%{http_code}' -H 'Origin: https://evil.example' http://127.0.0.1:8730/api/system)
+          test "$code" = "403"
+          echo "api-smoke OK"
 
   web:
     runs-on: ubuntu-latest

@@ -1,0 +1,15 @@
+# 跨平台行尾：shell 脚本必须保持 LF，否则 Windows checkout 后 ./start.sh 会报 bad interpreter
+*.sh   text eol=lf
+*.bat  text eol=crlf
+
+# 数据集是逐行 JSON，行尾变化会改变 sha256 / 指纹，统一用 LF
+*.jsonl text eol=lf
+
+# 其余源码交给 Git 按平台处理即可
+*.py   text
+*.ts   text
+*.tsx  text
+*.json text
+*.yaml text
+*.yml  text
+*.md   text

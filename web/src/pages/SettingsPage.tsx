@@ -114,17 +114,20 @@ export default function SettingsPage() {
 
       <Section title="配置文件">
         <p className="text-xs text-slate-500">
-          编辑 <code className="font-mono">{system?.home}\config.yaml</code> 后重启服务生效：
+          编辑 <code className="font-mono">{system?.home}/config.yaml</code> 后重启服务生效：
         </p>
         <pre className="mt-2 rounded bg-ink-900 p-3 font-mono text-[11px] text-slate-400">
 {`host: 127.0.0.1
 port: 8730
 token: null            # 远程模式下必填
-minimind_repo: D:\\llm\\minimind
+minimind_repo: ""       # 留空自动探测，或用 MINIMIND_STUDIO_REPO
 llama_cpp_dir: null    # 配了才有 GGUF 导出
 max_workers: 1         # 同时训练数，单卡建议 1
 max_queue: 8           # 排队上限，超了返回 429 QUEUE_FULL
 infer_timeout_s: 300   # Playground 单次推理超时
+probe_timeout_s: 600
+train_timeout_s: 14400
+eval_timeout_s: 3600
 python: null           # 默认用启动服务的解释器`}
         </pre>
       </Section>

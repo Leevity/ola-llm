@@ -272,10 +272,10 @@ def export_ollama(run: dict) -> list[str]:
     lines = [
         f"FROM ./../gguf/{gguf}",
         'TEMPLATE """' + OLLAMA_TEMPLATE + '"""',
-        f"PARAMETER temperature {params.get('temperature', 0.3)}",
+        f"PARAMETER temperature {params.get('temperature', 0.0)}",
         f"PARAMETER top_p {params.get('top_p', 0.95)}",
         f"PARAMETER top_k {params.get('top_k', 50)}",
-        f"PARAMETER num_predict {params.get('max_new_tokens', 60)}",
+        f"PARAMETER num_predict {params.get('max_new_tokens', 96)}",
     ]
     modelfile = os.path.join(out, "Modelfile")
     with open(modelfile, "w", encoding="utf-8") as fh:

@@ -99,7 +99,7 @@ export default function ModelsPage() {
         ) : models.length === 0 ? (
           <Empty
             title="还没有登记底座"
-            hint="可以直接登记 D:\llm\models\minimind-3，或从 ModelScope / Hugging Face 下载。"
+            hint="可以登记本地的 minimind-3 目录（或任意 HF 格式底座），也可从 ModelScope / Hugging Face 下载。"
           />
         ) : (
           <table className="w-full">
@@ -162,7 +162,7 @@ export default function ModelsPage() {
             <label className="label">绝对路径（transformers 目录，或 .pth 文件）</label>
             <input
               className="input font-mono text-xs"
-              placeholder={system?.engine.minimindRepo ? "D:\\llm\\models\\minimind-3" : "D:\\path\\to\\model"}
+              placeholder={system?.engine.minimindRepo ? "~/models/minimind-3" : "/path/to/model"}
               value={path}
               onChange={(event) => setPath(event.target.value)}
             />

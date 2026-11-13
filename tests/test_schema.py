@@ -111,5 +111,10 @@ def test_check_schema_warns_only(tmp_path, monkeypatch):
     )
     results = check_schema(ctx)
     assert results
-    assert all(r.level in {"pass", "warn"} for r in results)
-    assert any(r.id == "schema.parameters" and r.level == "warn" for r in results)
+    # 完整契约已存档 → 精简 tools 表是 64M 预算下的设计选择，不该再告警
+    assert any(r.id == "schema.parameters" and r.level == "pass" for r in results)
+
+    # 存档丢失且数据里有带参样本 → 必须阻断，不能再静默放行
+    monkeypatch.setattr(paths, "REPO_ROOT", tmp_path / "no-contract")
+    blocked = check_schema(ctx)
+    assert any(r.id == "schema.parameters" and r.level == "block" for r in blocked)
