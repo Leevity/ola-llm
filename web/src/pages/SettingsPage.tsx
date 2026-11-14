@@ -122,6 +122,8 @@ port: 8730
 token: null            # 远程模式下必填
 minimind_repo: ""       # 留空自动探测，或用 MINIMIND_STUDIO_REPO
 llama_cpp_dir: null    # 配了才有 GGUF 导出
+llm_endpoint: null     # LLM 合成端点，例 http://127.0.0.1:1234/v1
+llm_model: null        # auto = 自动挑 /v1/models 里的第一个
 max_workers: 1         # 同时训练数，单卡建议 1
 max_queue: 8           # 排队上限，超了返回 429 QUEUE_FULL
 infer_timeout_s: 300   # Playground 单次推理超时

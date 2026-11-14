@@ -57,15 +57,12 @@ class JobManager:
 
     def recover(self) -> None:
         """启动时：``queued`` 重新入队（按创建时间），运行中的标 failed(INTERRUPTED)。"""
+        # 收尾逻辑与 CLI 直跑路径共用（core.runs.mark_interrupted），避免两处口径漂移
+        runs_pkg.mark_interrupted("服务重启中断，可手动续训")
         queued: list[RunSpec] = []
         for spec in runs_pkg.list_runs():
             if spec.status == "queued":
                 queued.append(spec)
-            elif spec.status in {"preparing", "training", "evaluating"}:
-                spec.status = "failed"
-                spec.error = {"code": "INTERRUPTED", "message": "服务重启中断，可手动续训"}
-                spec.save()
-                runs_pkg.append_log(spec.run_id, "[recover] 服务重启：标记为 failed(interrupted)")
             self.index.upsert(spec)
             self.bus.seed(spec.run_id, load_events(spec.run_id))
 

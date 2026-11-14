@@ -28,7 +28,7 @@ LEGACY_SCRIPT = ROOT / "legacy" / "scripts" / "build_router_data.py"
 SOURCE_DATA = ROOT / "legacy" / "data" / "sft_router.jsonl"
 OUT_DATA = ROOT / "legacy" / "data" / "sft_router_v2.jsonl"
 OUT_CONTRACT = ROOT / "docs" / "tool-contract-full.json"
-MIN_PER_KEY = 12
+MIN_PER_KEY = 14  # 留出 holdout 切分（长尾类切 ~2 条）后仍 >= 10 条的余量
 
 # 每个参数名的候选值；未列出的按类型用通用池。值必须能在句子里自然出现。
 VALUE_POOL: dict[str, list] = {
@@ -157,28 +157,31 @@ def main() -> None:
         seeds = list(feature.get("samples", []))
         if not seeds:
             continue
+        # 先筛出真正带这个参数的例句，再在它们上面轮换；旧逻辑在全部 seeds 里
+        # 盲找，长尾参数往往 200 次 guard 内都凑不够 MIN_PER_KEY 条。
         for key in [k for k in properties.get(intent, []) if k in target_keys]:
+            key_seeds = [(phrase, args) for phrase, args in seeds if key in args]
+            if not key_seeds:
+                continue
             values = _values_for(key, observed.get(key, []))
             cursor = 0
             guard = 0
-            while counts[key] < MIN_PER_KEY and guard < 200:
+            while counts[key] < MIN_PER_KEY and guard < 400:
                 guard += 1
-                phrase, args = seeds[(cursor // max(1, len(values))) % len(seeds)]
-                if key not in args:
-                    cursor += 1
-                    continue
+                phrase, args = key_seeds[(cursor // max(1, len(values))) % len(key_seeds)]
                 new_value = values[cursor % len(values)]
                 cursor += 1
                 old_value = args[key]
                 new_args = dict(args)
                 new_args[key] = new_value
                 old_str = str(old_value)
+                # 前缀按「值轮完一圈」递进，两条分支都要用：旧实现只在
+                # 「值没出现在句子里」时加前缀，把可生成的唯一句数锁死在值池大小上。
+                prefix = VARIANT_PREFIX[(cursor // max(1, len(values))) % len(VARIANT_PREFIX)]
                 if old_str and old_str in phrase and isinstance(old_value, (str, int, float)):
-                    text = phrase.replace(old_str, str(new_value), 1)
+                    text = f"{prefix}{phrase.replace(old_str, str(new_value), 1)}"
                 else:
-                    # 值没出现在句子里时补一句显式参数说明，保证标签有文本依据；
-                    # 轮换前缀避免「同一句 + 同一个枚举值」反复生成重复文本。
-                    prefix = VARIANT_PREFIX[cursor % len(VARIANT_PREFIX)]
+                    # 值没出现在句子里时补一句显式参数说明，保证标签有文本依据
                     text = f"{prefix}{phrase}（{key}：{new_value}）"
                 if text in seen_texts:
                     continue

@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 RUN_DIR = None
 EVENT_OUT = None
@@ -131,6 +132,26 @@ def _hf_export_dir(run: dict) -> str | None:
     return None
 
 
+def _tokenizer_dir(run: dict, hf_dir: str) -> str:
+    """导出用的 tokenizer 目录：**必须与底座权重配对**。
+
+    ``_hf_export_dir`` 返回的是「HF 架构模板目录」，只用来建模型结构；两份
+    minimind tokenizer 并不相同（上游 ``model/tokenizer.json`` 482KB vs HF 版
+    451KB，同样 6400 词表但词表内容不同）。早先直接拿架构目录的 tokenizer 落盘，
+    导出的 merged/GGUF 会「认字不一样」：同一个汉字被编码成另一个 id，
+    而且 llama.cpp 还会因为词表指纹不匹配报 ``BPE pre-tokenizer was not recognized``。
+    """
+    override = os.environ.get("MINIMIND_STUDIO_EXPORT_TOKENIZER") or ""
+    candidates = [override, run["base"].get("tokenizer_path"), hf_dir]
+    for candidate in candidates:
+        if not candidate:
+            continue
+        path = _export_home(candidate)
+        if os.path.exists(os.path.join(path, "tokenizer.json")):
+            return path
+    return hf_dir
+
+
 def export_merged(run: dict) -> list[str]:
     out = os.path.join(RUN_DIR, "exports", "merged")
     os.makedirs(out, exist_ok=True)
@@ -186,10 +207,22 @@ def export_merged(run: dict) -> list[str]:
     hf_model.save_pretrained(out, safe_serialization=True, max_shard_size="2GB")
     from transformers import AutoTokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(hf_dir, trust_remote_code=True)
+    tok_dir = _tokenizer_dir(run, hf_dir)
+    tokenizer = AutoTokenizer.from_pretrained(tok_dir, trust_remote_code=True)
     tokenizer.save_pretrained(out)
+    # 落盘后再读回来做一次词表等价校验：save_pretrained 走的是另一条代码路径，
+    # 一旦它把 added_tokens / 特殊 token 顺序写岔，导出物就与训练口径不再等价。
+    reloaded = AutoTokenizer.from_pretrained(out, trust_remote_code=True)
+    if dict(tokenizer.get_vocab()) != dict(reloaded.get_vocab()):
+        raise RuntimeError(
+            f"导出后的 tokenizer 与训练所用词表不一致（来源 {tok_dir}），拒绝产出不可用的 merged 目录"
+        )
+    # chat template 以本 run 训练/评测实际用的那份为准，其次才退回底座目录
+    template_src = os.path.join(RUN_DIR, "chat_template.jinja")
+    if not os.path.exists(template_src):
+        template_src = os.path.join(hf_dir, "chat_template.jinja")
     for name in ("chat_template.jinja", "generation_config.json"):
-        src = os.path.join(hf_dir, name)
+        src = template_src if name == "chat_template.jinja" else os.path.join(hf_dir, name)
         if os.path.exists(src):
             shutil.copyfile(src, os.path.join(out, name))
     if os.path.exists(merged_pth):
@@ -200,15 +233,41 @@ def export_merged(run: dict) -> list[str]:
 # --------------------------------------------------------------------------- #
 # GGUF
 # --------------------------------------------------------------------------- #
+def _gguf_shim_script() -> str | None:
+    """仓库自带的 GGUF 转换入口（给自训练词表补 pre-tokenizer 声明）。"""
+    shim = Path(__file__).resolve().parents[3] / "tools" / "gguf_convert.py"
+    return str(shim) if shim.exists() else None
+
+
 def _llama_convert_script() -> str | None:
     path = os.environ.get("MINIMIND_STUDIO_LLAMA_CPP") or ""
     if not path:
         return None
-    for name in ("convert_hf_to_gguf.py",):
-        candidate = os.path.join(path, name)
-        if os.path.exists(candidate):
-            return candidate
-    return None
+    root = Path(path)
+    # 也允许环境变量直接指向脚本文件（CI 里用假 converter 验证链路时很方便）
+    if root.is_file() and root.suffix == ".py":
+        return str(root)
+    candidate = root / "convert_hf_to_gguf.py"
+    if not candidate.exists():
+        return None
+    # 优先走我们的 shim：MiniMind 是自训练 6400 词表，官方脚本的指纹表必然查不到，
+    # 直接用会以 NotImplementedError 失败（详见 tools/gguf_convert.py 的说明）。
+    # 仅当目录确实是完整 llama.cpp（有 conversion 包）时才切，CI 的假 converter 仍走原样。
+    if (root / "conversion" / "base.py").exists():
+        shim = _gguf_shim_script()
+        if shim:
+            return shim
+    return str(candidate)
+
+
+def _converter_env() -> dict:
+    """把 llama.cpp 自带的 gguf-py 加进 PYTHONPATH，避免依赖 pip 装的版本与仓库不匹配。"""
+    env = dict(os.environ)
+    extra = os.environ.get("MINIMIND_STUDIO_LLAMA_CPP_PYTHONPATH")
+    if extra and Path(extra).is_dir():
+        current = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = os.pathsep.join(p for p in (extra, current) if p)
+    return env
 
 
 def export_gguf(run: dict) -> list[str]:
@@ -225,7 +284,9 @@ def export_gguf(run: dict) -> list[str]:
     os.makedirs(out, exist_ok=True)
     target = os.path.join(out, "model-f16.gguf")
     cmd = [sys.executable, script, merged, "--outfile", target, "--outtype", "f16"]
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    proc = subprocess.run(
+        cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=_converter_env()
+    )
     if proc.returncode != 0:
         raise RuntimeError(f"convert_hf_to_gguf 失败: {(proc.stderr or proc.stdout)[-800:]}")
     files = [target]

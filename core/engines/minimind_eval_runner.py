@@ -74,6 +74,37 @@ def _prompt(tokenizer, row: dict) -> str:
     )
 
 
+def _gen_kwargs(
+    *, max_new: int, temperature: float, top_p: float, top_k: int, tokenizer
+) -> dict:
+    """构造交给上游 ``MiniMindForCausalLM.generate()`` 的解码参数。
+
+    **踩过的坑**：上游 ``model_minimind.py`` 的 ``generate`` 是无条件
+    ``logits = outputs.logits[:, -1, :] / temperature``，并不检查 ``do_sample``。
+    评测默认贪心（``temperature=0.0``）时，这一步会把正 logit 除成 ``+inf``、
+    负的除成 ``-inf``、恰好为 0 的变成 ``nan``，argmax 拿到的全是垃圾——实测
+    762 条样本的第一 token 全是 ``<|im_end|>``，准确率恒为 0。
+
+    所以贪心路径必须显式传 ``temperature=1.0`` 让这一步成为恒等变换，并把
+    ``top_k=0`` / ``top_p=1.0`` 关掉，保证是「纯 argmax」而不是「先截断再 argmax」。
+    """
+    greedy = temperature <= 0
+    pad_id = tokenizer.pad_token_id
+    if pad_id is None:
+        pad_id = tokenizer.eos_token_id  # pad 缺省时用 eos，避免 generate 里 None 崩
+    kwargs: dict = {
+        "max_new_tokens": max_new,
+        "do_sample": not greedy,
+        "pad_token_id": pad_id,
+        "eos_token_id": tokenizer.eos_token_id,
+    }
+    if greedy:
+        kwargs.update({"temperature": 1.0, "top_p": 1.0, "top_k": 0})
+    else:
+        kwargs.update({"temperature": temperature, "top_p": top_p, "top_k": top_k})
+    return kwargs
+
+
 def _plan_jobs(run_dir: str, run: dict) -> tuple[list[tuple[str, str, int, dict]], dict[str, int]]:
     """三段评测的作业表：``(kind, 文件名, 行号, 行)``。
 
@@ -153,13 +184,13 @@ def evaluate() -> int:
                     ids = model.generate(
                         inputs.input_ids,
                         attention_mask=inputs.attention_mask,
-                        max_new_tokens=max_new,
-                        do_sample=temperature > 0,
-                        temperature=temperature,
-                        top_p=top_p,
-                        top_k=top_k,
-                        pad_token_id=tokenizer.pad_token_id,
-                        eos_token_id=tokenizer.eos_token_id,
+                        **_gen_kwargs(
+                            max_new=max_new,
+                            temperature=temperature,
+                            top_p=top_p,
+                            top_k=top_k,
+                            tokenizer=tokenizer,
+                        ),
                     )
                 response = tokenizer.decode(
                     ids[0][inputs.input_ids.shape[1] :], skip_special_tokens=False

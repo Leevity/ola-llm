@@ -34,6 +34,7 @@ from .spec import (
     HyperParams,
     RunSpec,
     TaskSpec,
+    effective_lora_alpha,
     now_iso,
     sha256_file,
 )
@@ -391,6 +392,10 @@ def create_run(
         raise FileNotFoundError(f"底座不存在: {base_ref.resolved_path()}")
 
     engine_name = resolve_engine_name(base_ref.format, base.get("engine") if isinstance(base, dict) else None)
+    # 落盘 / 进指纹的必须是生效值：0 只是「按引擎惯例取默认」的哨兵
+    hp = hp.model_copy(
+        update={"lora_alpha": effective_lora_alpha(engine_name, hp.lora_rank, hp.lora_alpha)}
+    )
     fingerprint = run_fingerprint(
         task, sha256_file(dataset_path), base_ref, hp, engine_name, eval_params=eval_params
     )
@@ -595,14 +600,28 @@ class RunPipeline:
             "evaluating": getattr(self.config, "eval_timeout_s", 3600.0),
         }
         timeout = float(timeouts.get(stage) or 0) or None
-        result = self.process.run(
-            cmd.argv,
-            cwd=cmd.cwd,
-            env=merged_env,
-            on_event=self._on_event,
-            on_log=self._log,
-            timeout=timeout,
-        )
+        # 子进程运行期间周期性写心跳：监督进程一旦被强杀，心跳就会过期，
+        # 下次启动 / CLI 直跑才能把这条 run 判死，而不是永远卡在 training。
+        runs.touch_heartbeat(self.run.run_id)
+        stop_beat = threading.Event()
+
+        def _beat() -> None:
+            while not stop_beat.wait(15):
+                runs.touch_heartbeat(self.run.run_id)
+
+        beater = threading.Thread(target=_beat, name=f"hb-{stage}", daemon=True)
+        beater.start()
+        try:
+            result = self.process.run(
+                cmd.argv,
+                cwd=cmd.cwd,
+                env=merged_env,
+                on_event=self._on_event,
+                on_log=self._log,
+                timeout=timeout,
+            )
+        finally:
+            stop_beat.set()
         if self.process.timed_out:
             result.error = {
                 "code": "TIMEOUT",

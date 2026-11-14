@@ -124,8 +124,10 @@ async def _llm_rows(
     task: TaskSpec, intents: list[Intent], per_intent: int, exclude: set[str]
 ) -> list[dict]:
     from .llm_synth import _build_messages, _extract_json_array, _post_chat
+    from ..llm import preflight
 
-    cfg = task.generation.llm
+    # 端点/模型名预检：不可用时由 generate_generalization 退回模板并记下原因
+    cfg = preflight(task.generation.llm)
     api_key = os.environ.get(cfg.api_key_env) if cfg.api_key_env else None
     sem = asyncio.Semaphore(max(1, cfg.max_concurrency))
     seen = set(exclude)
@@ -186,12 +188,14 @@ def generate_generalization(
 
     rows, _ = generate_template_rows(task, per_intent=per_intent, exclude=exclude, seed=seed)
     source = "template"
+    llm_error: str | None = None
 
     if mode == "llm" and intents:
         try:
             produced = asyncio.run(_llm_rows(task, intents, per_intent, exclude))
-        except Exception:  # noqa: BLE001 - 没有端点时退回纯模板
+        except Exception as exc:  # noqa: BLE001 - 没有端点时退回纯模板
             produced = []
+            llm_error = str(exc)
         if produced:
             source = "llm"
             counts: dict[str, int] = {}
@@ -210,7 +214,7 @@ def generate_generalization(
 
     if write:
         write_jsonl(generalization_path(task), (to_disk_row(row["conversations"]) for row in rows))
-    return {"rows": len(rows), "per_intent": per_intent, "shortfall": shortfall, "source": source}
+    return {"rows": len(rows), "per_intent": per_intent, "shortfall": shortfall, "source": source, "error": llm_error}
 
 
 def remove_from_generalization(task: TaskSpec, texts: set[str]) -> int:

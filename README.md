@@ -147,6 +147,10 @@ tokenizer 文件组合 sha、LoRA 细节、评测解码参数；升级指纹 sch
 新报告 `split_version=2`（v1 是「≥10 条的类各抽 1 条」的退化切分，v0 是旧版全量回测）；
 `compare` 会把 `eval.split_version` 差异列进 `envDiff`，并把 holdout / 泛化准确率一起摆进主指标表。
 评测解码默认贪心（temperature=0 / 96 tokens），与 Playground 一致；逐样本定种，两次评测可复现。
+**注意 `temperature=0` 只是「我要贪心」的声明，不会原样传给 minimind 引擎**：上游 `generate()`
+无条件做 `logits / temperature`，fp16 下 0 会除出 `inf`/`nan`，argmax 拿到的全是垃圾，
+表现为每条样本首 token 直接输出 `<|im_end|>`、准确率恒等于 0（`core/engines/minimind_eval_runner._gen_kwargs`
+负责在贪心时剥掉采样参数，`tests/test_decode_kwargs.py` 锁死该行为）。
 
 此外还有 `per_intent`、`confusion`、`misclassified`（含模型原始输出，最多 200 条）。
 
@@ -197,6 +201,22 @@ GET    /api/publish?runId=&kind=  GET /api/publish/{jobId}  POST /api/publish/{j
 | `gguf` | `exports/gguf/model-f16.gguf`（可选 Q4_K_M） | `config.yaml → llama_cpp_dir` 指向 llama.cpp |
 | `ollama` | `exports/ollama/Modelfile` + README | 已有 GGUF |
 
+两条容易踩的坑，代码里已经处理，但值得知道为什么：
+
+- **tokenizer 必须与底座权重配对**。仓库里有两份 6400 词表：上游 `minimind/model/tokenizer.json`（482KB，
+  `full_sft_768.pth` 训练用的就是它）与 `models/minimind-3/tokenizer.json`（451KB，HF 架构模板随包）。
+  拿后者去落盘 merged / GGUF，同一个汉字会编码成另一个 id。导出时按 `run.base.tokenizer_path` 取，
+  落盘后再读回来做词表等价校验，不一致直接拒绝产出。
+- **自训练词表必然触发 `BPE pre-tokenizer was not recognized`**。llama.cpp 的 `get_vocab_base_pre()`
+  靠「测试文本编码结果的 sha256」反查一张已收录公开模型的指纹表，MiniMind 的 6400 词表不在表里。
+  `tools/gguf_convert.py` 只替换「查表」这一步：从 `tokenizer.json` 读出 `ByteLevel(use_regex=True)`，
+  声明 `tokenizer.ggml.pre = "gpt-2"`（与 llama.cpp 的 gpt-2 preset 正则逐字相同，已复算切分边界），
+  其余转换逻辑仍走官方脚本。`MINIMIND_STUDIO_GGUF_STRICT=1` 可退回官方行为做对照。
+
+相关环境变量：`MINIMIND_STUDIO_LLAMA_CPP`（llama.cpp 根目录，`tools/setup_llama_cpp.py` 可自动克隆）、
+`MINIMIND_STUDIO_EXPORT_TOKENIZER`（强制指定导出用 tokenizer 目录）、
+`MINIMIND_STUDIO_GGUF_PRETOKENIZER`（强制指定 pre-tokenizer 名）。
+
 `POST /api/runs/{id}/archive` 会先写 `manifest.json`（schema、底座与数据 sha256、指标、文件清单、
 `tools_sha256`）再打 `dist/*.zip`。`POST /publish` 直传 HF / ModelScope：token 只从**环境变量**读取
 （`HF_TOKEN` / `MODELSCOPE_API_TOKEN`），不落配置、不进日志；上传前校验 manifest，缺文件、sha 不符、
@@ -214,6 +234,9 @@ GET    /api/publish?runId=&kind=  GET /api/publish/{jobId}  POST /api/publish/{j
 - 训练/评测/导出/转换/推理都在独立子进程，取消 = 杀进程树；OOM 不会带崩服务。
 - 指纹（task 契约 + chat template + 数据 + 底座/tokenizer + 超参 + LoRA 细节 + 评测解码 + 引擎）相同的已完成 run 直接复用。
 - 服务重启把中断的 run 标成 `failed(INTERRUPTED)`，**排队中的 run 重新入队**，不自动烧卡，UI 给「续训」按钮。
+  子进程运行期间监督进程每 15s 写一次 `heartbeat`；没有服务实例时（CLI / 验收脚本直跑），
+  进程被关窗口 / kill 后心跳会过期，下次启动或下次跑验收脚本即可把这条 run 判死并回收，
+  不会出现「永远停在 training、新 run 全部撞 RunConflict」（阈值 `core.runs.HEARTBEAT_STALE_S`）。
 - `tools.json` 的 schema 只从数据推导 + 展示 + 体检告警，**不回写**：写回会改变 `tools_sha256`，
   让历史 run 的指纹失效、幂等复用失效。完整 schema 单独存档在 `docs/tool-contract-full.json`。
 - `chat.template` 不是 `auto` 时按任务目录里的 jinja 文件覆盖底座模板，并固化进 run 目录，
@@ -231,6 +254,11 @@ python tools\verify_s1.py              :: 导入 v2 数据后的体检断言
 python tools\verify_s3_api.py          :: 全部接口冒烟
 python tools\verify_s5_golden.py       :: 导出 → manifest → zip
 python tools\verify_e2e.py             :: 起服务后跑真实 HTTP：SSE 补发 / 排队 / 取消 / 导出
+python tools\verify_pipeline.py --task-id ola-router-v2 --epochs 30
+                                       :: 真跑一遍：建三段数据 → 训练 → 三段评测 → 导出 → manifest
+python tools\gguf_convert.py <merged目录> --outfile out.gguf --outtype f16
+                                       :: 自训练词表的 GGUF 转换（需 MINIMIND_STUDIO_LLAMA_CPP）
+python tools\setup_llama_cpp.py        :: 克隆 llama.cpp 到 ~/.minimind-studio/llama.cpp
 cd web && npm run dev                  :: 前端热更新（/api 反代到 8730）
 ```
 

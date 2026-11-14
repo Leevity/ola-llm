@@ -11,6 +11,13 @@ minimind_repo: ""
 # llama.cpp 仓库（仅 GGUF 导出需要），例如 ~/tools/llama.cpp
 llama_cpp_dir: null
 
+# LLM 数据合成 / 泛化集改写（可选）。不填则用任务里的默认端点，
+# 也可用环境变量 MINIMIND_STUDIO_LLM_ENDPOINT / _MODEL / _TIMEOUT 覆盖。
+# model 设为 auto 时会自动从 /v1/models 挑一个已加载的模型。
+llm_endpoint: null      # 例：http://127.0.0.1:1234/v1
+llm_model: null         # 例：auto，或 LM Studio / Ollama 里的具体模型 id
+llm_timeout_s: 120
+
 # 单 GPU 串行执行；队列长度上限
 max_workers: 1
 max_queue: 8

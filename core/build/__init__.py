@@ -20,6 +20,11 @@ from ..tokens import TokenizerAdapter
 from . import generalize, mistakes, review, split, writer
 from .template import catalog_from_jsonl, expand, parse_catalog
 
+# build.json 的口径版本。改动切分 / 泛化集的生成方式时必须 +1，
+# 否则「任务目录是旧代码建的」这件事完全不可见——曾经因此让 generalization.jsonl
+# 一直是 0 行而没人发现（verify_pipeline 会复用已存在的任务，不会重建）。
+BUILD_VERSION = 2
+
 
 def _tokenizer_for(task: TaskSpec, tokenizer_dir: Path | str | TokenizerAdapter) -> TokenizerAdapter:
     if isinstance(tokenizer_dir, TokenizerAdapter):
@@ -42,16 +47,22 @@ def _finalize(
     path = writer.write_dataset(task, train)
     split.write_holdout(task, holdout)
 
-    generalization = {"rows": 0, "shortfall": 0, "source": None}
-    if generation.generalization_per_intent > 0 and task.catalog_text() is not None:
+    # 泛化集依赖 catalog 的例句。历史 jsonl 导入时 catalog 往往还不存在
+    # （rebuild_catalog_from_dataset 在 _finalize 之后才跑），旧实现直接跳过并删掉
+    # 残留文件，导致 generalization.jsonl 恒为 0、release_gate 永远 missing。
+    # 这里就地补建 catalog，让所有导入入口（CLI / API / bootstrap）都拿到三段数据。
+    generalization: dict = {"rows": 0, "shortfall": 0, "source": None}
+    if generation.generalization_per_intent > 0:
         try:
+            if task.catalog_text() is None:
+                rebuild_catalog_from_dataset(task, limit_per_intent=12)
             generalization = generalize.generate_generalization(
                 task, per_intent=generation.generalization_per_intent, seed=seed
             )
         except Exception as exc:  # noqa: BLE001 - 泛化集失败不该毁掉训练集
             generalization = {"rows": 0, "shortfall": 0, "source": None, "error": str(exc)}
     else:
-        # 关掉泛化集的旧任务：清掉残留文件，避免评测里出现来源不明的样本
+        # 明确关闭泛化集时才清掉残留文件，避免评测里出现来源不明的样本
         stale = generalize.generalization_path(task)
         if stale.exists():
             stale.unlink()
@@ -61,11 +72,13 @@ def _finalize(
 
     stats = build_stats(task, train, tokenizer)
     summary = {
+        "build_version": BUILD_VERSION,
         "train_rows": len(train),
         "holdout_rows": len(holdout),
         "generalization_rows": generalization["rows"],
         "generalization_shortfall": generalization["shortfall"],
         "generalization_source": generalization["source"],
+        "generalization_error": generalization.get("error"),
     }
     writer.write_build_report(task, stats, source, {**extra, **summary})
     return {

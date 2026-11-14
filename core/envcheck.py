@@ -115,6 +115,30 @@ def check(config: StudioConfig | None = None, force: bool = False) -> dict:
         url="https://github.com/ggerganov/llama.cpp",
     )
 
+    # LLM 合成只是可选的数据来源，不可用不该 block；但要在环境页说清楚「为什么按钮没反应」
+    from .llm import ENV_ENDPOINT, ENV_MODEL, list_models, resolve_config
+
+    llm_cfg = resolve_config().model_copy(update={"timeout_s": 2.0})
+    try:
+        models = list_models(llm_cfg, force=force)
+        add(
+            "llm_endpoint",
+            "data-generation",
+            bool(models),
+            "warn",
+            f"LLM 合成端点 {llm_cfg.endpoint}（{len(models)} 个模型：{', '.join(models[:3])}）",
+            command=f"用 {ENV_ENDPOINT} / {ENV_MODEL} 指向已加载模型的服务",
+        )
+    except RuntimeError as exc:
+        add(
+            "llm_endpoint",
+            "data-generation",
+            False,
+            "warn",
+            f"LLM 合成不可用：{exc}",
+            command=f"启动 OpenAI 兼容服务，或设置 {ENV_ENDPOINT}",
+        )
+
     disk_ok = (env.disk_free_gb or 0) >= 20
     add("disk", "core", disk_ok, "warn", f"磁盘可用 {env.disk_free_gb} GB（建议 ≥ 20 GB）")
     vram_ok = (env.vram_total_mb or 0) >= 6144

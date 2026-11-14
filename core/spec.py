@@ -39,7 +39,13 @@ def dump_yaml(data: Any, path: Path) -> None:
     )
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(text, encoding="utf-8")
-    tmp.replace(path)
+    try:
+        tmp.replace(path)
+    except OSError:
+        # Windows 上覆盖已被其它进程打开的文件会 WinError 5；原子性换不掉时
+        # 退化为直接写入，总比「配置写不进去、链路假性不可用」好。
+        path.write_text(text, encoding="utf-8")
+        tmp.unlink(missing_ok=True)
 
 
 def load_yaml(path: Path) -> dict:
@@ -63,7 +69,8 @@ def sha256_text(text: str) -> str:
 # --------------------------------------------------------------------------- #
 class LLMConfig(BaseModel):
     endpoint: str = "http://127.0.0.1:1234/v1"
-    model: str = "qwen3-8b"
+    # auto = 从 /v1/models 自动挑一个可用模型，不再假设本机一定装了 qwen3-8b
+    model: str = "auto"
     api_key_env: str | None = "MINIMIND_STUDIO_LLM_KEY"
     max_concurrency: int = 4
     samples_per_call: int = 20
@@ -206,7 +213,10 @@ class HyperParams(BaseModel):
     lora_rank: int = Field(16, ge=1, le=256)
     # HF/PEFT 引擎的 LoRA 细节此前写死在 runner 里、不进 HyperParams，
     # 因此不进指纹：改了 alpha / dropout / target_modules 也不会触发重训。
-    lora_alpha: int = Field(0, ge=0, le=1024)  # 0 = 2 * lora_rank（旧行为）
+    # 0 是哨兵，表示「按引擎惯例取默认值」，真正落盘 / 进指纹前会经
+    # effective_lora_alpha() 解析成生效值（见下）。各引擎惯例不同：
+    # minimind 的上游 LoRA 不做 alpha 缩放，hf_peft 用 2 * rank。
+    lora_alpha: int = Field(0, ge=0, le=1024)
     lora_dropout: float = Field(0.05, ge=0.0, le=1.0)
     target_modules: list[str] = Field(
         default_factory=lambda: [
@@ -223,9 +233,37 @@ class HyperParams(BaseModel):
     log_interval: int = Field(1, ge=1, le=100)
 
 
+# 各引擎对 ``lora_alpha`` 的语义不同，默认值也不同。
+LORA_ALPHA_DEFAULTS: dict[str, str] = {
+    # 上游 model/model_lora.py 的 LoRA.forward 是 B(A(x))，**完全不做 alpha/rank 缩放**，
+    # 等价于标准 LoRA 的 alpha == rank；显式填别的值也不会改变行为。
+    "minimind": "rank",
+    # PEFT 社区惯例，也是 hf_peft_runner 里的旧回退逻辑。
+    "hf_peft": "2*rank",
+}
+
+
+def effective_lora_alpha(engine: str, rank: int, alpha: int) -> int:
+    """把哨兵 ``lora_alpha=0`` 解析成该引擎下真正生效的 alpha。
+
+    为什么必须解析：manifest（run.yaml）是「这次训练到底用了什么」的唯一记录，
+    写着 ``lora_alpha: 0`` 会让人以为缩放系数是 0（即适配器完全不生效），
+    而 minimind 引擎根本不读这个字段。同时指纹里含 alpha，若不归一，
+    同一份等价配置会因为填 0 还是填 rank 得到不同指纹，白白重训一遍。
+    """
+    if alpha > 0:
+        return alpha
+    mode = LORA_ALPHA_DEFAULTS.get(engine, "rank")
+    return rank * 2 if mode == "2*rank" else rank
+
+
 class EvalParams(BaseModel):
     # 评测默认贪心解码，与 Playground（temperature=0 / 96 tokens）一致：
     # 采样会让同一模型同一数据集两次评测得出不同分数，也无法复现线上表现。
+    #
+    # 注意：``temperature=0`` 只是「我要贪心」的声明，**不能**原样透传给
+    # minimind 引擎的 generate——上游实现无条件 ``logits / temperature``，
+    # 0 会除出 inf/nan，argmax 变成垃圾（详见 minimind_eval_runner._gen_kwargs）。
     temperature: float = 0.0
     top_p: float = 0.95
     top_k: int = 50

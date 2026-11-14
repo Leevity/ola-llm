@@ -43,6 +43,11 @@ LEGAL_TRANSITIONS: dict[str, set[str]] = {
 
 ACTIVE_STATUSES = {"queued", "preparing", "training", "evaluating"}
 
+# 心跳：监督进程（服务 / CLI）在子进程运行期间定期 touch 该文件。
+# 没有它就只能靠「状态是不是活动态」猜活，进程被关窗口后 run 会永久卡在 training。
+HEARTBEAT_FILE = "heartbeat"
+HEARTBEAT_STALE_S = 180.0
+
 
 def new_run_id() -> str:
     return datetime.now().strftime("%Y%m%d-%H%M") + "-" + secrets.token_hex(2)
@@ -154,6 +159,74 @@ def active_run() -> RunSpec | None:
         if spec.status in ACTIVE_STATUSES:
             return spec
     return None
+
+
+def mark_interrupted(
+    message: str = "宿主进程已消失（无 supervisor 收尾），可续训",
+    *,
+    only_stale: bool = False,
+) -> list[str]:
+    """把手头「活动态但已无人推进」的 run 标成 ``failed(INTERRUPTED)``。
+
+    正常路径由 :meth:`server.jobs.JobManager.recover` 在服务启动时兜底；但
+    ``core.engines.*`` 被 CLI / 验收脚本直接拉起时没有服务实例——进程被关窗口 /
+    kill 掉后，run.yaml 会永远停在 ``training``，于是 ``active_run()`` 永久非空，
+    新的 run 全部撞 RunConflict。返回被收尾的 run_id。
+
+    ``only_stale=True`` 时只处理心跳过期的 run（见 :func:`heartbeat_age`），
+    用于「可能还有别的进程在正常跑」的场景，避免误杀。
+    """
+    cleaned: list[str] = []
+    for spec in list_runs():
+        if spec.status not in {"preparing", "training", "evaluating"}:
+            continue
+        if only_stale and not is_stale(spec):
+            continue
+        spec.status = "failed"
+        spec.error = {"code": "INTERRUPTED", "message": message}
+        spec.save()
+        append_log(spec.run_id, f"[reconcile] {message}")
+        cleaned.append(spec.run_id)
+    return cleaned
+
+
+def heartbeat_path(run_id: str) -> Path:
+    return paths.run_dir(run_id) / HEARTBEAT_FILE
+
+
+def touch_heartbeat(run_id: str) -> None:
+    """监督进程每隔几秒调一次。任何异常都吞掉——心跳不能影响训练本身。"""
+    try:
+        path = heartbeat_path(run_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(str(int(datetime.now().timestamp())), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def heartbeat_age(run_id: str) -> float | None:
+    """心跳文件距今多少秒；文件不存在返回 ``None``。"""
+    path = heartbeat_path(run_id)
+    try:
+        return max(0.0, datetime.now().timestamp() - path.stat().st_mtime)
+    except OSError:
+        return None
+
+
+def is_stale(spec: RunSpec, limit_s: float = HEARTBEAT_STALE_S) -> bool:
+    """活动态的 run 是否已经没人推进。
+
+    有心跳就看心跳；没有心跳（旧版本创建的 run，或还没进到子进程阶段）就看
+    ``updated_at``——建 run 时写过一次，长时间停在活动态且没心跳同样算死。
+    """
+    age = heartbeat_age(spec.run_id)
+    if age is not None:
+        return age > limit_s
+    try:
+        updated = datetime.fromisoformat(spec.updated_at)
+    except (TypeError, ValueError):
+        return True
+    return (datetime.now(updated.tzinfo) - updated).total_seconds() > limit_s
 
 
 def delete(run_id: str) -> dict:

@@ -58,8 +58,11 @@ def export_cmd(run: RunSpec, config: StudioConfig, formats: list[str]) -> dict:
     hf_base = hf_base_dir(run, config)
     if hf_base:
         env["MINIMIND_STUDIO_HF_BASE"] = str(hf_base)
-    if config.llama_cpp_dir:
-        env["MINIMIND_STUDIO_LLAMA_CPP"] = str(paths.expand_home(config.llama_cpp_dir))
+    llama_root = config.llama_cpp_root()
+    if llama_root:
+        # 子进程不在服务进程里读 config，必须显式把探测结果带过去
+        env["MINIMIND_STUDIO_LLAMA_CPP"] = str(llama_root)
+        env["MINIMIND_STUDIO_LLAMA_CPP_PYTHONPATH"] = str(llama_root / "gguf-py")
         quantize = config.llama_quantize_bin()
         if quantize:
             env["MINIMIND_STUDIO_LLAMA_QUANTIZE"] = str(quantize)
@@ -109,9 +112,12 @@ def availability(run: RunSpec, config: StudioConfig) -> list[dict]:
         if fmt == "merged" and available and not hf_base:
             available, reason = False, "找不到 transformers 底座目录（需要 config.json）"
         if fmt == "gguf" and not llama:
-            available, reason = False, "未配置 llama.cpp（config.yaml → llama_cpp_dir）"
+            available, reason = False, (
+                "未找到 llama.cpp 的 convert_hf_to_gguf.py：运行 python tools/setup_llama_cpp.py "
+                "自动准备，或在 config.yaml 配置 llama_cpp_dir / 设置 MINIMIND_STUDIO_LLAMA_CPP"
+            )
         if fmt == "ollama" and not gguf_done:
-            available, reason = False, "需要先生成 GGUF"
+            available, reason = False, "需要先生成 GGUF（同上，准备 llama.cpp 后重试）"
         entry = status.get(fmt, {})
         size = entry.get("bytes") if isinstance(entry, dict) else None
         items.append(

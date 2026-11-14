@@ -162,7 +162,11 @@ async def synthesize(
     endpoints: list[Intent] | None = None,
 ) -> list[dict]:
     """并发为每个意图合成样本，返回可直接入库的训练行。"""
-    cfg = task.generation.llm
+    from ..llm import preflight
+
+    # 只探测一次：51 个意图并发时避免每个都打一次 /v1/models。
+    # 端点不可达 / 模型名不对时在这里就给出可执行指引，而不是等重试完抛 51 条一样的错。
+    cfg = preflight(task.generation.llm)
     tool_names = set(task.tool_names())
     todo = [i for i in intents if i.name in tool_names and i.name != "unknown"]
     if not todo:
