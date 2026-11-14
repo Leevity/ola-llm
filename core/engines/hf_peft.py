@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 
 from .. import paths
+from .. import contract as contract_pkg
 from ..config import StudioConfig
 from ..spec import RunSpec
 from .base import EngineCommand, chat_template_env
@@ -42,6 +43,7 @@ class HFPeftEngine:
         env["MINIMIND_STUDIO_HOME"] = str(paths.home())
         if run is not None:
             env.update(chat_template_env(run))
+            env.update(contract_pkg.env_for(run.eval))
         return env
 
     def train_cmd(

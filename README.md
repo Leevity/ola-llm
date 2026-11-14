@@ -146,13 +146,24 @@ tokenizer 文件组合 sha、LoRA 细节、评测解码参数；升级指纹 sch
 
 新报告 `split_version=2`（v1 是「≥10 条的类各抽 1 条」的退化切分，v0 是旧版全量回测）；
 `compare` 会把 `eval.split_version` 差异列进 `envDiff`，并把 holdout / 泛化准确率一起摆进主指标表。
-评测解码默认贪心（temperature=0 / 96 tokens），与 Playground 一致；逐样本定种，两次评测可复现。
-**注意 `temperature=0` 只是「我要贪心」的声明，不会原样传给 minimind 引擎**：上游 `generate()`
+评测解码默认贪心（temperature=0 / 96 tokens），与 Playground 一致；逐样本定种，两次评测可复现。**注意 `temperature=0` 只是「我要贪心」的声明，不会原样传给 minimind 引擎**：上游 `generate()`
 无条件做 `logits / temperature`，fp16 下 0 会除出 `inf`/`nan`，argmax 拿到的全是垃圾，
 表现为每条样本首 token 直接输出 `<|im_end|>`、准确率恒等于 0（`core/engines/minimind_eval_runner._gen_kwargs`
 负责在贪心时剥掉采样参数，`tests/test_decode_kwargs.py` 锁死该行为）。
 
 此外还有 `per_intent`、`confusion`、`misclassified`（含模型原始输出，最多 200 条）。
+
+**泛化集的标签必须与题面自洽**，否则会造出「陷阱题」：catalog 里既有
+`往下滚动页面` 也有 `往下滚动页面（direction：main）`，若按「第一个子串命中」取参数，
+后者会被错配成前者的 `{"direction": "down"}`——题面写 main、标签要 down，模型照题面答反而扣分。
+`core/build/generalize.py` 现在取**最长匹配**的样例，并在产出前用 `hint_conflicts()`
+丢弃一切「题面提示与标签打架」的样本（实测这条 bug 曾让泛化 `param_exact` 从 0.38 压到 0.25）。
+
+**两阶段路由的第 2 阶段（可选）**：`MINIMIND_STUDIO_CONTRACT_NORMALIZE=1` 新建 run 时，
+评测会在模型输出之后按完整契约（`docs/tool-contract-full.json`）丢掉非法键、归一化类型、
+丢弃类型不符且非必填的参数，再比对答案。效果记在 `eval.json → params.contract_normalize`，
+并**进指纹**——开启与否是两种口径，不能与历史 run 直接比。开关跟着 run 走（写进 run.yaml），
+不依赖 shell 环境。
 
 对比两次 run 用 `python -m core.cli compare` 或页面 `/runs/compare`：除了指标差值，
 还会列出 `envDiff` —— 数据集 sha、底座、超参、任务契约任一不同，指标差异就不该算作模型改进。
@@ -203,10 +214,13 @@ GET    /api/publish?runId=&kind=  GET /api/publish/{jobId}  POST /api/publish/{j
 
 两条容易踩的坑，代码里已经处理，但值得知道为什么：
 
-- **tokenizer 必须与底座权重配对**。仓库里有两份 6400 词表：上游 `minimind/model/tokenizer.json`（482KB，
-  `full_sft_768.pth` 训练用的就是它）与 `models/minimind-3/tokenizer.json`（451KB，HF 架构模板随包）。
-  拿后者去落盘 merged / GGUF，同一个汉字会编码成另一个 id。导出时按 `run.base.tokenizer_path` 取，
-  落盘后再读回来做词表等价校验，不一致直接拒绝产出。
+- **tokenizer 取与底座权重配对的那份**。仓库里有两份 6400 词表：上游
+  `minimind/model/`（`full_sft_768.pth` 训练用的就是它）与 `models/minimind-3/`（HF 架构模板随包）。
+  已验证两者的 `tokenizer.json` **词表逐 id 相同、真实文本编码逐条相同**，差别只是 JSON 缩进
+  （482KB 美化 vs 451KB 规范化）——所以 tokenizer 指纹按语义内容（规范化 JSON）算而不是按字节，
+  否则这两份等价的词表会被判成两个 tokenizer。真正不同的是 `tokenizer_config.json`：
+  上游那份内嵌 `chat_template`，HF 模板里是 `null`，这条差异保留（chat template 本来就该单独进指纹）。
+  导出时仍按 `run.base.tokenizer_path` 取，落盘后再读回来做词表等价校验。
 - **自训练词表必然触发 `BPE pre-tokenizer was not recognized`**。llama.cpp 的 `get_vocab_base_pre()`
   靠「测试文本编码结果的 sha256」反查一张已收录公开模型的指纹表，MiniMind 的 6400 词表不在表里。
   `tools/gguf_convert.py` 只替换「查表」这一步：从 `tokenizer.json` 读出 `ByteLevel(use_regex=True)`，

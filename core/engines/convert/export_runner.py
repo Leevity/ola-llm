@@ -133,13 +133,13 @@ def _hf_export_dir(run: dict) -> str | None:
 
 
 def _tokenizer_dir(run: dict, hf_dir: str) -> str:
-    """导出用的 tokenizer 目录：**必须与底座权重配对**。
+    """导出用的 tokenizer 目录：优先取「与底座权重配对」的那份。
 
-    ``_hf_export_dir`` 返回的是「HF 架构模板目录」，只用来建模型结构；两份
-    minimind tokenizer 并不相同（上游 ``model/tokenizer.json`` 482KB vs HF 版
-    451KB，同样 6400 词表但词表内容不同）。早先直接拿架构目录的 tokenizer 落盘，
-    导出的 merged/GGUF 会「认字不一样」：同一个汉字被编码成另一个 id，
-    而且 llama.cpp 还会因为词表指纹不匹配报 ``BPE pre-tokenizer was not recognized``。
+    ``_hf_export_dir`` 返回的是「HF 架构模板目录」，只用来建模型结构。仓库里有两份
+    minimind tokenizer（上游 ``model/tokenizer.json`` 482KB 与 HF 版 451KB，词表
+    逐 id 相同、真实文本编码逐条相同，只有 JSON 序列化格式不同），所以这里不追求
+    「文件一致」，只保证取到训练时登记的那份；万一底座目录将来真的换了词表，
+    下面的回读校验会拦下来。
     """
     override = os.environ.get("MINIMIND_STUDIO_EXPORT_TOKENIZER") or ""
     candidates = [override, run["base"].get("tokenizer_path"), hf_dir]
@@ -343,9 +343,11 @@ def export_ollama(run: dict) -> list[str]:
         fh.write("\n".join(lines) + "\n")
     readme = os.path.join(out, "README.txt")
     with open(readme, "w", encoding="utf-8") as fh:
+        # 说明里只写相对路径：这个文件会进 archive/dist 并上传，manifest 校验
+        # 只要发现绝对路径就直接拒绝发布（本地用户名/目录名不该跟着产物外流）。
         fh.write(
-            "用法：\n"
-            f"  cd {os.path.dirname(gguf_dir)}\n"
+            "用法（在 run 目录下的 exports/ 里执行）：\n"
+            "  cd ..                     # 进到 exports/\n"
             f"  ollama create {run['task_id']} -f ollama/Modelfile\n"
             f"  ollama run {run['task_id']}\n"
         )

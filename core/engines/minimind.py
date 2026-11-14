@@ -9,6 +9,7 @@ from pathlib import Path
 from .. import paths
 from ..config import StudioConfig
 from ..spec import RunSpec
+from .. import contract as contract_pkg
 from .base import CHAT_TEMPLATE_FILE, EngineCommand, chat_template_env
 
 
@@ -66,7 +67,7 @@ class MiniMindEngine:
 
     def eval_cmd(self, run: RunSpec, config: StudioConfig) -> EngineCommand:
         repo = config.repo_path()
-        env = {**self._base_env(), **chat_template_env(run)}
+        env = {**self._base_env(), **chat_template_env(run), **contract_pkg.env_for(run.eval)}
         env["MINIMIND_STUDIO_REPO"] = str(repo)
         argv = [
             config.python_exe(),

@@ -45,10 +45,23 @@ def test_normalize_arguments_coerces_and_drops_unknown():
         {"file_path": "a.txt", "offset": "3", "bogus": 1, "limit": "x"},
         loaded,
     )
-    assert args == {"file_path": "a.txt", "offset": 3, "limit": "x"}
+    # offset 可归一成整数 → 保留；limit 是整数但给了 "x"，且非必填 → 直接丢弃，
+    # 否则这条调用必然被工具层拒绝（实测模型会重复上一个槽位的值进下一个槽位）
+    assert args == {"file_path": "a.txt", "offset": 3}
     assert any("非法参数 bogus" in p for p in problems)
     assert any("归一化" in p for p in problems)
     assert any("类型不符" in p for p in problems)
+    assert any("limit 已丢弃" in p for p in problems)
+
+
+def test_normalize_arguments_keeps_bad_required_value():
+    """必填参数类型不符时保留原值，让上层按「缺参数/类型错」明确报错，而不是悄悄静默。"""
+    loaded = contract.load_contract()
+    args, problems = contract.normalize_arguments(
+        "file_read", {"file_path": [1, 2]}, loaded
+    )
+    assert args == {"file_path": [1, 2]}
+    assert any("file_path 类型不符" in p for p in problems)
 
 
 def test_normalize_arguments_reports_required():

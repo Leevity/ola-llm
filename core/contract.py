@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +61,40 @@ def load_contract(path: Path | str | None = None) -> dict[str, dict]:
             "required": list(params.get("required") or []),
         }
     return out
+
+
+@lru_cache(maxsize=1)
+def _cached_contract() -> dict[str, dict]:
+    return load_contract()
+
+
+def active_contract() -> dict[str, dict] | None:
+    """归一化开关打开时返回契约，否则 ``None``（调用方据此跳过）。
+
+    解析发生在逐样本路径上，不能每次都读一遍 51 个工具的 JSON。
+    """
+    if not enabled():
+        return None
+    try:
+        return _cached_contract()
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
+        return None
+
+
+def env_for(eval_params: Any) -> dict[str, str]:
+    """按 run 记录的评测参数生成子进程环境，让开关跟着 run 走而不是跟着 shell 走。"""
+    flag = getattr(eval_params, "contract_normalize", None)
+    if flag is None and isinstance(eval_params, dict):
+        flag = eval_params.get("contract_normalize")
+    return {ENABLE_ENV: "1"} if flag else {}
+
+
+def apply_for(eval_params: Any) -> None:
+    """进程内聚合时对齐同一个开关（子进程已通过 env_for 继承）。"""
+    if env_for(eval_params):
+        os.environ[ENABLE_ENV] = "1"
+    else:
+        os.environ.pop(ENABLE_ENV, None)
 
 
 def verify_contract(tools_path: Path | str, contract: dict[str, dict] | None = None) -> list[str]:
@@ -158,6 +193,12 @@ def normalize_arguments(
             args[key] = value
         else:
             problems.append(f"{key} 类型不符: 期望 {kind}, 实际 {args[key]!r}")
+            # 可选参数抽错就直接丢掉：实测模型会把上一个槽位的值重复塞进下一个
+            # （如 {"file_path": "a.ts", "offset": "a.ts"}），留着只会让整条调用不合法；
+            # 必填的保留原值，交给上层按「缺参数/类型错」明确报错。
+            if key not in entry["required"]:
+                args.pop(key)
+                problems.append(f"{key} 已丢弃（类型不符且非必填）")
     for key in entry["required"]:
         if key not in args or args[key] in (None, "", []):
             problems.append(f"缺少必填参数 {key}")

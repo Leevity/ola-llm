@@ -21,7 +21,7 @@ from typing import Any
 
 from .spec import BaseRef, EvalParams, HyperParams, RunSpec, TaskSpec
 
-FINGERPRINT_VERSION = 2
+FINGERPRINT_VERSION = 3
 
 
 def _canon(value: Any) -> str:

@@ -269,6 +269,9 @@ class EvalParams(BaseModel):
     top_k: int = 50
     max_new_tokens: int = 96
     seed: int = 42
+    # 两阶段路由的第 2 阶段：按完整契约丢掉非法/错类型的可选参数再比对。
+    # 进指纹——开启与否得到的是不同口径的 param_exact，不能与历史 run 直接比。
+    contract_normalize: bool = False
 
 
 class BaseRef(BaseModel):

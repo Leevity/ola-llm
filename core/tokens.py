@@ -27,12 +27,31 @@ def _tokenizer_files(tokenizer_dir: Path) -> list[Path]:
     return [tokenizer_dir / n for n in names if (tokenizer_dir / n).exists()]
 
 
+def _canonical_bytes(path: Path) -> bytes:
+    """JSON 按语义规范化后再哈希，其余文件按原始字节。
+
+    这些文件都是 JSON，而不同来源写出的缩进/键序不同——仓库里就躺着两份这样的
+    ``tokenizer.json``（``minimind/model`` 482KB / ``models/minimind-3`` 451KB）：
+    词表逐 id 相同、真实文本编码结果逐条相同，只有序列化格式不同。按字节哈希会把
+    它们判成「两个 tokenizer」，进而误 block 体检、误判需要重训。
+    """
+    raw = path.read_bytes()
+    if path.suffix != ".json":
+        return raw
+    try:
+        return json.dumps(
+            json.loads(raw), sort_keys=True, ensure_ascii=False, separators=(",", ":")
+        ).encode("utf-8")
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return raw
+
+
 def tokenizer_fingerprint(tokenizer_dir: Path) -> str:
-    """tokenizer 目录下相关文件内容的组合 sha256。"""
+    """tokenizer 目录下相关文件内容的组合 sha256（JSON 按语义规范化）。"""
     h = hashlib.sha256()
     for path in sorted(_tokenizer_files(Path(tokenizer_dir))):
         h.update(path.name.encode())
-        h.update(path.read_bytes())
+        h.update(_canonical_bytes(path))
     return h.hexdigest()
 
 

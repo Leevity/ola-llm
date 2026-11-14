@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import os
 import random
+import re
 from pathlib import Path
 
 from ..data import conversation_key, normalize_target_arguments, read_jsonl, target_call, to_disk_row, write_jsonl
@@ -62,14 +63,41 @@ def _candidates(example_text: str) -> list[str]:
     return out
 
 
+HINT_RE = re.compile(r"（([A-Za-z_][A-Za-z0-9_]*)：([^）]*)）")
+
+
 def _arguments_for(intent: Intent, text: str) -> dict:
-    """新说法沿用离它最近的样例参数（说法变了，参数不该变）。"""
+    """新说法沿用「最具体的那条」样例参数（说法变了，参数不该变）。
+
+    必须取最长匹配：catalog 里既有 ``往下滚动页面`` 也有
+    ``往下滚动页面（direction：main）``，前者是后者的前缀。按「第一个子串命中」
+    取参数会把后者的标签错配成 ``{"direction": "down"}``，于是题面写着 main、
+    标签却是 down——模型照题面答反而被判错。这类自相矛盾曾占泛化集的 56%。
+    """
     if not intent.examples:
         return {}
+    best = None
     for example in intent.examples:
-        if example.text and example.text in text:
-            return normalize_target_arguments(example.arguments)
-    return normalize_target_arguments(intent.examples[0].arguments)
+        if not example.text or example.text not in text:
+            continue
+        if best is None or len(example.text) > len(best.text):
+            best = example
+    if best is None:
+        best = intent.examples[0]
+    return normalize_target_arguments(best.arguments)
+
+
+def hint_conflicts(text: str, arguments: dict) -> list[str]:
+    """题面里的槽位提示 ``（key：value）`` 与标签参数是否打架。
+
+    泛化集是「新说法 + 老参数」，一旦二者矛盾，这条样本就变成了把正确答案判成大错的
+    陷阱：模型读题面给出 value，标签却要另一个值。构建时一律丢弃这种样本。
+    """
+    conflicts: list[str] = []
+    for key, value in HINT_RE.findall(text):
+        if key in arguments and str(arguments[key]) != value:
+            conflicts.append(f"{key}={value!r}≠{arguments[key]!r}")
+    return conflicts
 
 
 def generate_template_rows(
@@ -102,12 +130,16 @@ def generate_template_rows(
             if produced >= per_intent:
                 break
             key = " ".join(text.split())
+            arguments = _arguments_for(intent, key)
+            if hint_conflicts(key, arguments):
+                # 题面提示与标签互相矛盾 = 陷阱题，宁可少一条也不要污染指标
+                continue
             row = make_row(
                 task.system_prompt(),
                 task.tools(),
                 key,
                 intent.name,
-                _arguments_for(intent, key),
+                arguments,
                 task.kind,
             )
             row_key = conversation_key(row["conversations"])

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import paths, runs, tasks as tasks_pkg
+from . import contract
 from .check import run_checks
 from .config import StudioConfig, load as load_config
 from .data import read_jsonl, target_call
@@ -383,6 +384,9 @@ def create_run(
     hp = HyperParams.model_validate(hyperparams or {})
     raw_eval = (hyperparams or {}).get("eval") if isinstance(hyperparams, dict) else None
     eval_params = EvalParams.model_validate(raw_eval if isinstance(raw_eval, dict) else {})
+    if contract.enabled() and not eval_params.contract_normalize:
+        # 环境变量只是「新建 run 时的便利开关」；之后一律以 run.yaml 记录的为准
+        eval_params = eval_params.model_copy(update={"contract_normalize": True})
     report = run_health(task, dataset_path, tokens, hp.max_seq_len, base_tokenizer_dir=base_for_tokenizer.tokenizer_path)
     if report.verdict == "block" and not force:
         raise HealthBlocked(report)
@@ -640,6 +644,8 @@ class RunPipeline:
 
     # -- 评测聚合 ---------------------------------------------------------- #
     def _aggregate_eval(self):
+        # 聚合阶段要与评测子进程用同一个归一化开关（子进程由 env_for 继承）
+        contract.apply_for(self.run.eval)
         raw = read_raw(self.run.dir() / "eval_raw.jsonl")
         backtest = [r for r in raw if r.get("kind") == "backtest"]
         general = [r for r in raw if r.get("kind") == "generalization"]

@@ -23,6 +23,7 @@ import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from .contract import active_contract, normalize_arguments
 from .data import arguments_key, normalize_target_arguments, target_call, target_label
 from .spec import (
     ConfusionRow,
@@ -69,7 +70,16 @@ def parse_tool_call(text: str) -> dict | None:
             args = json.loads(args)
         except json.JSONDecodeError:
             args = {}
-    return {"name": str(value["name"]), "arguments": args if isinstance(args, dict) else {}}
+    call = {"name": str(value["name"]), "arguments": args if isinstance(args, dict) else {}}
+    # 两阶段路由的第 2 阶段（默认关闭）：按完整契约丢掉非法键、归一化类型。
+    # 开启后 param_exact 不再是纯模型能力，报告里会标 params.contract_normalize。
+    contract = active_contract()
+    if contract is not None:
+        normalized, problems = normalize_arguments(call["name"], call["arguments"], contract)
+        call["arguments"] = normalized
+        if problems:
+            call["contract_problems"] = problems
+    return call
 
 
 def read_raw(path: Path) -> list[dict]:
