@@ -20,7 +20,7 @@ python tools\verify_pipeline.py --task-id ola-router-v2 --epochs 30 --batch-size
 | run | `20261114-1318-746c` |
 | 数据 | train 725 / holdout 121 / generalization 204（build v3，三段交集 0） |
 | 轮次 | 30 epoch，2730 step，0.45 s/step |
-| 末轮 loss | 0.0927（首轮 2.4 量级） |
+| 末轮 loss | 0.0927（最后几步在 0.008~0.027 之间抖动） |
 | 显存峰值 | 10820 MB / 12281 MB（约 88%，`pad_strategy=bucket`） |
 
 ## 2. 三段评测（split_version=2，贪心解码）
