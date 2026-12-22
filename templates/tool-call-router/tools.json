@@ -355,5 +355,75 @@
       "name": "unknown",
       "description": "用户请求不属于任何已定义功能时返回"
     }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "phone_open_app",
+      "description": "在手机端按应用名或包名打开指定 App"
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "phone_read_screen",
+      "description": "读取手机当前屏幕的界面结构、文字和可操作控件"
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "phone_act",
+      "description": "在手机端执行点击、输入、滑动、返回、长按等界面操作"
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "device_file_list",
+      "description": "列出手机或平板本地目录下的文件与文件夹"
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "device_file_read",
+      "description": "读取手机或平板本地文件的内容"
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "brief_generate",
+      "description": "生成今日简报、晨报或晚报，汇总日程、待办、通知与重点信息"
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "reminder_add",
+      "description": "在手机端新增一条提醒事项，可指定时间"
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "web_takeover",
+      "description": "接管手机内置浏览器或 WebView，读取或操作当前网页"
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "mesh_pc_dispatch",
+      "description": "把手机端发起的重任务派发到已配对电脑执行（写代码、跑构建、处理大文件）"
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "settings_open",
+      "description": "打开手机或系统设置页面（Wi-Fi、蓝牙、显示、通知、权限等）"
+    }
   }
 ]
