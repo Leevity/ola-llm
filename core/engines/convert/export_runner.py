@@ -184,13 +184,26 @@ def export_merged(run: dict) -> list[str]:
         merged_sd = torch.load(merged_pth, map_location="cpu")
     else:
         from peft import PeftModel
-        from transformers import AutoModelForCausalLM
+        from transformers import AutoModelForCausalLM, AutoTokenizer
 
         base_dir = _export_home(run["base"]["path"])
-        model = AutoModelForCausalLM.from_pretrained(base_dir, torch_dtype=torch.float16, trust_remote_code=True)
+        dtype_name = str(run.get("hyperparams", {}).get("dtype", "float16"))
+        export_dtype = torch.bfloat16 if dtype_name == "bfloat16" else torch.float16
+        model = AutoModelForCausalLM.from_pretrained(base_dir, torch_dtype=export_dtype, trust_remote_code=True)
         model = PeftModel.from_pretrained(model, os.path.join(RUN_DIR, "adapter"))
         model = model.merge_and_unload()
-        model.save_pretrained(out, safe_serialization=True)
+        model.save_pretrained(out, safe_serialization=True, max_shard_size="2GB")
+
+        tok_dir = _tokenizer_dir(run, base_dir)
+        tokenizer = AutoTokenizer.from_pretrained(tok_dir, trust_remote_code=True)
+        tokenizer.save_pretrained(out)
+        template_src = os.path.join(RUN_DIR, "chat_template.jinja")
+        if not os.path.exists(template_src):
+            template_src = os.path.join(base_dir, "chat_template.jinja")
+        for name in ("chat_template.jinja", "generation_config.json"):
+            src = template_src if name == "chat_template.jinja" else os.path.join(base_dir, name)
+            if os.path.exists(src):
+                shutil.copyfile(src, os.path.join(out, name))
         return _files(out)
 
     hf_dir = _hf_export_dir(run)
@@ -293,12 +306,19 @@ def export_gguf(run: dict) -> list[str]:
 
     quantize = os.environ.get("MINIMIND_STUDIO_LLAMA_QUANTIZE") or ""
     if quantize and os.path.exists(quantize):
-        q_target = os.path.join(out, "model-q4_k_m.gguf")
-        q = subprocess.run(
-            [quantize, target, q_target, "Q4_K_M"], capture_output=True, text=True, encoding="utf-8", errors="replace"
-        )
-        if q.returncode == 0:
-            files.append(q_target)
+        raw_types = os.environ.get("MINIMIND_STUDIO_LLAMA_QUANT_TYPES") or "Q4_K_M"
+        quant_types = [t.strip().upper() for t in raw_types.split(",") if t.strip()]
+        for qtype in quant_types:
+            q_target = os.path.join(out, f"model-{qtype.lower()}.gguf")
+            q = subprocess.run(
+                [quantize, target, q_target, qtype],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            if q.returncode == 0:
+                files.append(q_target)
     return files
 
 

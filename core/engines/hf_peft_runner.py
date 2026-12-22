@@ -72,18 +72,56 @@ def _find_last(haystack: list[int], needle: list[int]) -> int:
     return last
 
 
+def _as_token_ids(rendered) -> list[int]:
+    if isinstance(rendered, dict):
+        rendered = rendered.get("input_ids", [])
+    return list(rendered)
+
+
 def _encode_sample(tokenizer, row: dict, max_len: int) -> tuple[list[int], list[int]]:
-    """渲染整段对话，只对最后一个 assistant 段打标签。"""
+    """渲染整段对话，只对最后一个 assistant 段打标签。
+
+    优先用「截断到最后一条 assistant 之前 + add_generation_prompt=True」求前缀长度，
+    天然兼容 Qwen(ChatML)、Gemma/FunctionGemma(<start_of_turn>model)、Llama3 等任意模板；
+    仅当前缀不完全对齐时，再回退到常见 assistant 起始标记搜索。
+    """
     messages, tools = _messages(row)
-    ids = tokenizer.apply_chat_template(messages, tokenize=True, add_generation_prompt=False, tools=tools)
+    ids = _as_token_ids(
+        tokenizer.apply_chat_template(messages, tokenize=True, add_generation_prompt=False, tools=tools)
+    )
     labels = [-100] * len(ids)
-    header = tokenizer.encode("<|im_start|>assistant", add_special_tokens=False)
-    idx = _find_last(ids, header)
-    if idx >= 0:
-        start = idx + len(header)
-        # 跳过 assistant 后的换行（模板里 \"assistant\\n\"）
-        while start < len(ids) and tokenizer.decode(ids[start : start + 1]).strip() in ("", "\\n"):
-            start += 1
+
+    start = -1
+    last_asst = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "assistant"), -1)
+    if last_asst > 0:
+        try:
+            prefix = _as_token_ids(
+                tokenizer.apply_chat_template(
+                    messages[:last_asst], tokenize=True, add_generation_prompt=True, tools=tools
+                )
+            )
+            if 0 < len(prefix) < len(ids) and ids[: len(prefix)] == prefix:
+                start = len(prefix)
+        except Exception:  # noqa: BLE001
+            start = -1
+
+    if start < 0:
+        for marker in (
+            "<|im_start|>assistant",
+            "<start_of_turn>model",
+            "<|start_header_id|>assistant<|end_header_id|>",
+        ):
+            header = tokenizer.encode(marker, add_special_tokens=False)
+            if not header:
+                continue
+            idx = _find_last(ids, header)
+            if idx >= 0:
+                start = idx + len(header)
+                while start < len(ids) and tokenizer.decode(ids[start : start + 1]).strip() in ("", "\\n"):
+                    start += 1
+                break
+
+    if 0 <= start < len(ids):
         labels[start:] = ids[start:]
     ids = ids[:max_len]
     labels = labels[:max_len]
@@ -126,12 +164,18 @@ def train(probe: bool = False, resume: bool = False) -> int:
         return 2
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    use_fp16 = hp.get("dtype", "float16") == "float16" and device == "cuda"
+    dtype_name = str(hp.get("dtype", "float16"))
+    use_bf16 = dtype_name == "bfloat16" and device == "cuda"
+    use_fp16 = dtype_name == "float16" and device == "cuda"
+    amp_dtype = torch.bfloat16 if use_bf16 else (torch.float16 if use_fp16 else None)
     tokenizer = AutoTokenizer.from_pretrained(base_dir, trust_remote_code=True)
+    from .base import apply_chat_template
+
+    if apply_chat_template(tokenizer, RUN_DIR):
+        emit({"t": "log", "line": "[train] 使用任务声明的 chat template 覆盖"})
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
-    dtype = torch.float16 if use_fp16 else None
-    model = AutoModelForCausalLM.from_pretrained(base_dir, torch_dtype=dtype, trust_remote_code=True)
+    model = AutoModelForCausalLM.from_pretrained(base_dir, torch_dtype=amp_dtype, trust_remote_code=True)
 
     adapter_dir = os.path.join(RUN_DIR, "adapter")
     if resume and os.path.isdir(adapter_dir):
@@ -250,7 +294,7 @@ def train(probe: bool = False, resume: bool = False) -> int:
             model.train()
             for batch in loader:
                 batch = {k: v.to(device) for k, v in batch.items()}
-                with torch.autocast("cuda", dtype=torch.float16, enabled=use_fp16):
+                with torch.autocast("cuda", dtype=amp_dtype or torch.float16, enabled=bool(amp_dtype)):
                     out = model(**batch)
                     loss = out.loss / int(hp.get("accumulation_steps", 1))
                 scaler.scale(loss).backward()
@@ -320,9 +364,13 @@ def evaluate() -> int:
 
     if apply_chat_template(tokenizer, RUN_DIR):
         emit({"t": "log", "line": "[eval] 使用任务声明的 chat template 覆盖"})
-    model = AutoModelForCausalLM.from_pretrained(base_dir, torch_dtype=torch.float16, trust_remote_code=True)
-    model = PeftModel.from_pretrained(model, os.path.join(RUN_DIR, "adapter"))
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    dtype_name = str(run.get("hyperparams", {}).get("dtype", "float16"))
+    eval_dtype = (torch.bfloat16 if dtype_name == "bfloat16" else torch.float16) if device == "cuda" else None
+    model = AutoModelForCausalLM.from_pretrained(base_dir, torch_dtype=eval_dtype, trust_remote_code=True)
+    model = PeftModel.from_pretrained(model, os.path.join(RUN_DIR, "adapter"))
     model = model.to(device).eval()
 
     rows = _read_rows()
