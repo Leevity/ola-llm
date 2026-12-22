@@ -248,10 +248,16 @@ def resolve_base(
     if isinstance(base, dict) and base.get("path"):
         path = paths.expand_home(base["path"])
         fmt = base.get("format") or ("minimind_pth" if path.suffix == ".pth" else "transformers")
+        if base.get("sha256"):
+            sha = base["sha256"]
+        elif path.is_dir():
+            sha, _ = models.hash_weights(path)
+        else:
+            sha = sha256_file(path)
         return BaseRef(
             name=base.get("name") or path.stem,
             path=str(path),
-            sha256=base.get("sha256") or sha256_file(path),
+            sha256=sha,
             format=fmt,
             hidden_size=base.get("hidden_size", 768 if fmt == "minimind_pth" else None),
             num_hidden_layers=base.get("num_hidden_layers", 8 if fmt == "minimind_pth" else None),

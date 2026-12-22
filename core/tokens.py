@@ -144,11 +144,46 @@ class TokenizerAdapter:
                 i += 1
         return start, end
 
+    def template_label_span(
+        self,
+        conversations: list[dict],
+        tools: list[dict] | None,
+        input_ids: list[int],
+        max_length: int,
+    ) -> tuple[int, int]:
+        """按「最后一条 assistant 之前渲染 + add_generation_prompt」求目标起点。
+
+        兼容不依赖 ``{bos_token}assistant\\n`` 的模板（Qwen ChatML / Gemma / Llama3 等）。
+        前缀与完整渲染不完全对齐时返回 ``(0, 0)``，由调用方保留原判定。
+        """
+        messages = normalize_conversations(conversations)
+        last_asst = next(
+            (i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "assistant"),
+            -1,
+        )
+        if last_asst <= 0:
+            return 0, 0
+        prefix = self.encode(
+            self.render(messages[:last_asst], tools=tools, add_generation_prompt=True)
+        )
+        if not (0 < len(prefix) < len(input_ids)) or input_ids[: len(prefix)] != prefix:
+            return 0, 0
+        start = len(prefix)
+        end = start
+        n = len(input_ids)
+        while end < n and input_ids[end : end + len(self.eos_id)] != self.eos_id:
+            end += 1
+        if end < n:
+            end = min(end + len(self.eos_id), max_length)
+        return start, end
+
     def measure(self, conversations: list[dict], max_length: int) -> Measure:
         tools = tools_of(conversations)
         rendered = self.render(conversations, tools=tools)
         ids = self.encode(rendered)[:max_length]
         start, end = self.label_span(ids, max_length)
+        if end <= start:
+            start, end = self.template_label_span(conversations, tools, ids, max_length)
         target_ids = [t for t in ids[start:end] if t not in (self.tk.pad_token_id,)]
         untruncated_len = len(self.encode(rendered))
         return Measure(

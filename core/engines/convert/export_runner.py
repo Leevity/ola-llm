@@ -204,6 +204,13 @@ def export_merged(run: dict) -> list[str]:
             src = template_src if name == "chat_template.jinja" else os.path.join(base_dir, name)
             if os.path.exists(src):
                 shutil.copyfile(src, os.path.join(out, name))
+        # 底座把 chat template 内嵌在 tokenizer_config.json 时（如 Qwen）也落一份独立文件
+        template_out = os.path.join(out, "chat_template.jinja")
+        if not os.path.exists(template_out):
+            embedded = getattr(tokenizer, "chat_template", None)
+            if isinstance(embedded, str) and embedded.strip():
+                with open(template_out, "w", encoding="utf-8") as fh:
+                    fh.write(embedded)
         return _files(out)
 
     hf_dir = _hf_export_dir(run)
