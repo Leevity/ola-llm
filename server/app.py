@@ -24,11 +24,13 @@ from core.config import StudioConfig, load as load_config
 
 from .db import Index
 from .events import EventBus
+from .hub import PullJobManager, ServeManager
 from .jobs import JobManager
-from .routes import datasets, env, exports, models, runs, system, tasks
+from .routes import datasets, env, exports, hub, models, runs, system, tasks
 from .security import allowed_origins, build_guard
 
 API_PREFIX = "/api"
+API_V1_PREFIX = "/api/v1"
 
 
 def create_app(config: StudioConfig | None = None) -> FastAPI:
@@ -38,6 +40,8 @@ def create_app(config: StudioConfig | None = None) -> FastAPI:
     index.rebuild()
     bus = EventBus()
     jobs = JobManager(config=config, index=index, bus=bus)
+    pull_jobs = PullJobManager()
+    serve = ServeManager(config=config)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -54,6 +58,7 @@ def create_app(config: StudioConfig | None = None) -> FastAPI:
         except Exception as exc:  # noqa: BLE001 - 清理失败不该影响启动
             print(f"[gc] 跳过：{type(exc).__name__}: {exc}")
         yield
+        serve.stop()
         await jobs.shutdown()
 
     app = FastAPI(title="MiniMind Studio", version=__version__, lifespan=lifespan)
@@ -61,6 +66,8 @@ def create_app(config: StudioConfig | None = None) -> FastAPI:
     app.state.index = index
     app.state.bus = bus
     app.state.jobs = jobs
+    app.state.pull_jobs = pull_jobs
+    app.state.serve = serve
 
     # 本地模式也不能放开 ``*``：任意网页都能读写本机 /api（含 publish 外传）。
     # 跨站请求的硬拦截在 build_guard，CORS 这里只放开回环同源与前端开发端口。
@@ -93,6 +100,7 @@ def create_app(config: StudioConfig | None = None) -> FastAPI:
 
     for router in (system, env, models, tasks, datasets, runs, exports):
         app.include_router(router.router, prefix=API_PREFIX)
+    app.include_router(hub.router, prefix=API_V1_PREFIX)
 
     # 同源静态前端（打包后的 web/dist）；开发时不存在也不影响 API
     _mount_frontend(app)
@@ -171,7 +179,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if result["can_train"] else 1
 
     if config.is_remote and not config.effective_token():
-        print("拒绝启动：host 不是回环地址时必须配置 token（config.yaml 或 MINIMIND_STUDIO_TOKEN）")
+        print("拒绝启动：host 不是回环地址时必须配置 token（config.yaml、OLA_LLM_API_TOKEN 或 MINIMIND_STUDIO_TOKEN）")
         return 2
 
     url = f"http://{config.host}:{config.port}"

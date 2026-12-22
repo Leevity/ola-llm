@@ -15,8 +15,9 @@ from __future__ import annotations
 
 import hmac
 import logging
+import os
 from typing import Callable
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -51,24 +52,63 @@ def _origin_is_local(origin: str) -> bool:
     return host in LOOPBACK_HOSTS and parsed.scheme in {"http", "https"}
 
 
-def _token(request: Request) -> str | None:
+def _bearer_token(request: Request) -> str | None:
     header = request.headers.get("authorization") or ""
     if header.lower().startswith("bearer "):
         return header[7:].strip()
+    return None
+
+
+def _token(request: Request) -> str | None:
+    bearer = _bearer_token(request)
+    if bearer is not None:
+        return bearer
     return request.headers.get("x-studio-token")
 
 
+def _is_v1(path: str) -> bool:
+    return path == "/api/v1" or path.startswith("/api/v1/")
+
+
+def _has_traversal_raw(request: Request) -> bool:
+    raw = request.scope.get("raw_path") or b""
+    decoded = unquote(raw.decode("latin-1", errors="ignore"))
+    lowered = decoded.lower()
+    if "\x00" in decoded or "\\" in decoded:
+        return True
+    segments = lowered.split("/")
+    return ".." in segments
+
+
 def build_guard(config: StudioConfig) -> Callable:
-    """始终返回 guard（本地模式也要防跨站）。"""
-    expected = config.effective_token()
+    """始终返回 guard（本地模式防跨站，远程或配置 OLA_LLM_API_TOKEN 强制 Bearer）。"""
 
     async def guard(request: Request, call_next):
         path = request.url.path
         if not path.startswith("/api"):
             return await call_next(request)
 
+        if _is_v1(path) and _has_traversal_raw(request):
+            return JSONResponse(
+                {"ok": False, "code": "PATH_TRAVERSAL", "message": "路径含非法穿越字符"},
+                status_code=400,
+            )
+
+        ola_token = os.environ.get("OLA_LLM_API_TOKEN") or ""
+        if _is_v1(path) and ola_token:
+            provided = _bearer_token(request)
+            if not provided or not hmac.compare_digest(provided, ola_token):
+                client = request.client.host if request.client else "?"
+                logger.warning("拒绝未授权 v1 请求：%s %s from %s", request.method, path, client)
+                return JSONResponse(
+                    {"ok": False, "code": "UNAUTHORIZED", "message": "缺少或错误的 Bearer token"},
+                    status_code=401,
+                )
+            return await call_next(request)
+
         if config.is_remote:
-            provided = _token(request)
+            expected = ola_token or config.effective_token() or ""
+            provided = _bearer_token(request) if _is_v1(path) else _token(request)
             if not expected or not provided or not hmac.compare_digest(provided, expected):
                 client = request.client.host if request.client else "?"
                 logger.warning("拒绝未授权请求：%s %s from %s", request.method, path, client)

@@ -40,7 +40,13 @@ def hf_base_dir(run: RunSpec, config: StudioConfig) -> Path | None:
     return None
 
 
-def export_cmd(run: RunSpec, config: StudioConfig, formats: list[str]) -> dict:
+def export_cmd(
+    run: RunSpec,
+    config: StudioConfig,
+    formats: list[str],
+    *,
+    quant_types: list[str] | None = None,
+) -> dict:
     argv = [
         config.python_exe(),
         "-m",
@@ -58,6 +64,10 @@ def export_cmd(run: RunSpec, config: StudioConfig, formats: list[str]) -> dict:
     hf_base = hf_base_dir(run, config)
     if hf_base:
         env["MINIMIND_STUDIO_HF_BASE"] = str(hf_base)
+    if quant_types:
+        env["MINIMIND_STUDIO_LLAMA_QUANT_TYPES"] = ",".join(
+            t.strip().upper() for t in quant_types if t.strip()
+        )
     llama_root = config.llama_cpp_root()
     if llama_root:
         # 子进程不在服务进程里读 config，必须显式把探测结果带过去
@@ -69,11 +79,19 @@ def export_cmd(run: RunSpec, config: StudioConfig, formats: list[str]) -> dict:
     return {"argv": argv, "cwd": str(paths.REPO_ROOT), "env": env}
 
 
-def run_export(run: RunSpec, config: StudioConfig, formats: list[str], *, on_event=None, on_log=None) -> dict:
+def run_export(
+    run: RunSpec,
+    config: StudioConfig,
+    formats: list[str],
+    *,
+    quant_types: list[str] | None = None,
+    on_event=None,
+    on_log=None,
+) -> dict:
     """同步跑一次导出（引擎 ``export()`` 与测试用；服务端走 ``export_cmd`` + 作业线程）。"""
     from ...services import ProcessRunner
 
-    cmd = export_cmd(run, config, formats)
+    cmd = export_cmd(run, config, formats, quant_types=quant_types)
     result = ProcessRunner().run(
         cmd["argv"], cwd=cmd["cwd"], env=cmd["env"], on_event=on_event, on_log=on_log
     )

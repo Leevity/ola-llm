@@ -129,6 +129,7 @@ class JobManager:
         hyperparams: dict | None = None,
         dataset: str | Path | None = None,
         resume_run: str | None = None,
+        force: bool = False,
     ) -> dict:
         if resume_run:
             spec = runs_pkg.load(resume_run)
@@ -151,6 +152,7 @@ class JobManager:
             hyperparams=hyperparams,
             dataset=dataset,
             config=self.config,
+            force=force,
             queue_ok=True,
         )
         if spec.status == "done":

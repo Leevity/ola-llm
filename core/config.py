@@ -101,7 +101,12 @@ class StudioConfig(BaseModel):
         return self.repo_path() / "out"
 
     def effective_token(self) -> str | None:
-        return self.token or os.environ.get("MINIMIND_STUDIO_TOKEN") or None
+        return (
+            os.environ.get("OLA_LLM_API_TOKEN")
+            or self.token
+            or os.environ.get("MINIMIND_STUDIO_TOKEN")
+            or None
+        )
 
     def llama_cpp_root(self) -> Path | None:
         """定位 llama.cpp 仓库：显式配置 → 环境变量 → 常见安装位置。
@@ -143,6 +148,23 @@ class StudioConfig(BaseModel):
             if candidate.exists():
                 return candidate
         return None
+
+    def llama_server_bin(self) -> Path | None:
+        import shutil
+
+        env = os.environ.get("OLA_LLM_LLAMA_SERVER")
+        if env:
+            candidate = paths.expand_home(env)
+            if candidate.exists():
+                return candidate
+        root = self.llama_cpp_root()
+        if root is not None:
+            for rel in ("build/bin/llama-server.exe", "build/bin/llama-server", "llama-server.exe", "llama-server"):
+                candidate = root / rel
+                if candidate.exists():
+                    return candidate
+        found = shutil.which("llama-server")
+        return Path(found) if found else None
 
 
 def load() -> StudioConfig:

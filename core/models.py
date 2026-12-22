@@ -15,7 +15,32 @@ from typing import Literal
 from . import paths
 from .spec import BaseRef, now_iso, sha256_file
 
-ModelFormat = Literal["transformers", "minimind_pth"]
+ModelFormat = Literal["transformers", "minimind_pth", "gguf"]
+
+_QUANT_RE = None
+
+
+def detect_quant(name: str) -> str | None:
+    """从 GGUF 文件名推断量化类型（如 Q8_0 / Q4_K_M / F16 / BF16）。"""
+    import re
+
+    global _QUANT_RE
+    if _QUANT_RE is None:
+        _QUANT_RE = re.compile(
+            r"(?:^|[._-])((?:IQ[1-4]_(?:XXS|XS|S|M|NL))|(?:Q[2-8]_(?:K(?:_[SML])?|[01]))|BF16|F16|F32)(?:[._-]|$)",
+            re.IGNORECASE,
+        )
+    match = _QUANT_RE.search(name)
+    return match.group(1).upper() if match else None
+
+
+def infer_kind(fmt: str) -> str:
+    """对外统一的模型类别：base_hf / gguf / minimind_pth。"""
+    if fmt == "gguf":
+        return "gguf"
+    if fmt == "minimind_pth":
+        return "minimind_pth"
+    return "base_hf"
 
 
 def index_file() -> Path:
@@ -41,6 +66,8 @@ class ModelEntry:
     linked: bool = False
     created_at: str = field(default_factory=now_iso)
     note: str = ""
+    kind: str | None = None
+    quant: str | None = None
 
     def resolved(self) -> Path:
         return paths.expand_home(self.path)
@@ -134,13 +161,19 @@ def add_local(
     folder = paths.expand_home(path)
     if not folder.exists():
         raise FileNotFoundError(f"路径不存在: {folder}")
-    fmt: ModelFormat = "minimind_pth" if folder.is_file() and folder.suffix == ".pth" else "transformers"
+    if folder.is_file() and folder.suffix.lower() == ".gguf":
+        fmt: ModelFormat = "gguf"
+    elif folder.is_file() and folder.suffix == ".pth":
+        fmt = "minimind_pth"
+    else:
+        fmt = "transformers"
     if fmt == "transformers" and not weights_files(folder):
         raise ValueError(f"{folder} 里没有 safetensors / pth 权重")
     info = detect_config(folder)
     sha, size = hash_weights(folder)
     name = name or folder.name
     repo = repo or name
+    quant = detect_quant(folder.name) if fmt == "gguf" else None
     entry = ModelEntry(
         id=f"{source}/{repo}@{revision}",
         name=name,
@@ -156,6 +189,8 @@ def add_local(
         use_moe=info.get("use_moe", False),
         tokenizer_path=info.get("tokenizer_path") or (str(folder) if fmt == "transformers" else None),
         linked=linked,
+        kind=infer_kind(fmt),
+        quant=quant,
     )
     entries = [e for e in _load_index() if e.id != entry.id]
     entries.append(entry)
@@ -221,9 +256,13 @@ def delete(model_id: str, *, force: bool = False) -> dict:
     _save_index(entries)
     removed_bytes = 0
     if not entry.linked and entry.resolved().exists():
-        folder = entry.resolved()
-        removed_bytes = sum(f.stat().st_size for f in folder.rglob("*") if f.is_file())
-        shutil.rmtree(folder, ignore_errors=True)
+        target = entry.resolved()
+        if target.is_file():
+            removed_bytes = target.stat().st_size
+            target.unlink(missing_ok=True)
+        else:
+            removed_bytes = sum(f.stat().st_size for f in target.rglob("*") if f.is_file())
+            shutil.rmtree(target, ignore_errors=True)
     return {"id": model_id, "removedBytes": removed_bytes}
 
 
