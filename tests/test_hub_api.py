@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -358,8 +359,11 @@ def test_serve_start_and_stop(hub_env, monkeypatch, tmp_path: Path):
             self._alive = False
 
     monkeypatch.setattr("server.hub.subprocess.Popen", FakeProc)
-    monkeypatch.setattr("server.hub.os.killpg", lambda pid, sig: None)
-    monkeypatch.setattr("server.hub.os.getpgid", lambda pid: pid)
+    wait_ready = MagicMock()
+    monkeypatch.setattr("server.hub._wait_serve_ready", wait_ready)
+    if hasattr(os, "killpg"):
+        monkeypatch.setattr("server.hub.os.killpg", lambda pid, sig: None)
+        monkeypatch.setattr("server.hub.os.getpgid", lambda pid: pid)
 
     # non-GGUF must be rejected
     bad = client.post("/api/v1/serve/start", json={"model_id": base.id})
@@ -379,6 +383,8 @@ def test_serve_start_and_stop(hub_env, monkeypatch, tmp_path: Path):
     assert "--skip-chat-parsing" in argv
     assert "--host" in argv and argv[argv.index("--host") + 1] == "127.0.0.1"
     assert "--api-key" in argv
+    wait_ready.assert_called_once()
+    assert wait_ready.call_args.kwargs["port"] == info["port"]
 
     # invalid host flag injection rejected
     bad_host = client.post("/api/v1/serve/start", json={"model_id": gguf.id, "host": "--bad"})
@@ -401,6 +407,46 @@ def test_serve_start_and_stop(hub_env, monkeypatch, tmp_path: Path):
     assert stop.json()["data"]["running"] is False
     assert stop.json()["data"]["stopped"] is True
     assert client.get("/api/v1/health").json()["data"]["serve"]["running"] is False
+
+
+def test_wait_serve_ready_polls_health_until_200(monkeypatch):
+    from server.hub import _wait_serve_ready
+
+    class FakeProc:
+        returncode = None
+
+        def poll(self):
+            return None
+
+    calls: list[tuple[str, int, str]] = []
+    outcomes = [False, False, True]
+
+    def fake_probe(host: str, port: int, api_key: str) -> bool:
+        calls.append((host, port, api_key))
+        return outcomes.pop(0)
+
+    monkeypatch.setattr("server.hub._probe_serve_health", fake_probe)
+    _wait_serve_ready(
+        FakeProc(), host="127.0.0.1", port=19001, api_key="k-123", timeout=1.0, poll_interval=0.001
+    )
+    assert calls == [("127.0.0.1", 19001, "k-123")] * 3
+
+    monkeypatch.setattr("server.hub._probe_serve_health", lambda *a: False)
+    with pytest.raises(TimeoutError):
+        _wait_serve_ready(
+            FakeProc(), host="127.0.0.1", port=19001, api_key="k-123", timeout=0.02, poll_interval=0.002
+        )
+
+    class DeadProc(FakeProc):
+        returncode = 7
+
+        def poll(self):
+            return 7
+
+    with pytest.raises(RuntimeError, match="exit=7"):
+        _wait_serve_ready(
+            DeadProc(), host="127.0.0.1", port=19001, api_key="k-123", timeout=0.5, poll_interval=0.002
+        )
 
 
 # --------------------------------------------------------------------------- #

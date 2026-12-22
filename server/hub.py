@@ -351,6 +351,52 @@ class PullJobManager:
         return dict(job)
 
 
+SERVE_READY_TIMEOUT_S = 15.0
+SERVE_READY_POLL_INTERVAL_S = 0.1
+SERVE_HEALTH_REQUEST_TIMEOUT_S = 2.0
+
+
+def _probe_serve_health(host: str, port: int, api_key: str) -> bool:
+    """Return True only when ``llama-server`` reports HTTP 200 on ``/health``."""
+    probe_host = "127.0.0.1" if host in {"0.0.0.0", "::", ""} else host
+    if ":" in probe_host and not probe_host.startswith("["):
+        probe_host = f"[{probe_host}]"
+    url = f"http://{probe_host}:{port}/health"
+    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {api_key}"})
+    try:
+        with urllib.request.urlopen(request, timeout=SERVE_HEALTH_REQUEST_TIMEOUT_S) as response:
+            return int(getattr(response, "status", 0) or 0) == 200
+    except urllib.error.HTTPError:
+        return False
+    except (urllib.error.URLError, OSError, TimeoutError):
+        return False
+
+
+def _wait_serve_ready(
+    proc: subprocess.Popen,
+    *,
+    host: str,
+    port: int,
+    api_key: str,
+    timeout: float = SERVE_READY_TIMEOUT_S,
+    poll_interval: float = SERVE_READY_POLL_INTERVAL_S,
+) -> None:
+    """Block until the freshly spawned server answers ``/health`` with 200.
+
+    Raises ``RuntimeError`` if the process exits early and ``TimeoutError`` when readiness
+    is not reached before ``timeout``.
+    """
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        if proc.poll() is not None:
+            raise RuntimeError(f"llama-server 启动后立即退出（exit={proc.returncode}）")
+        if _probe_serve_health(host, port, api_key):
+            return
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"llama-server 在 {timeout:.1f}s 内未就绪（/health 未返回 200）")
+        time.sleep(poll_interval)
+
+
 class ServeManager:
     """管理本机 ``llama-server`` 推理子进程（单实例）。"""
 
@@ -431,6 +477,12 @@ class ServeManager:
             str(n_gpu_layers),
             "--skip-chat-parsing",
         ]
+        # 意图路由模型用与训练一致的模板（去除空 parameters 的 tools 渲染）
+        router_template = (
+            paths.REPO_ROOT / "templates" / "tool-call-router" / "qwen-chat-template.jinja"
+        )
+        if router_template.exists():
+            argv.extend(["--jinja", "--chat-template-file", str(router_template)])
         if threads is not None and threads > 0:
             argv.extend(["-t", str(threads)])
 
@@ -446,9 +498,27 @@ class ServeManager:
             stderr=subprocess.DEVNULL,
             **kwargs,
         )
-        time.sleep(0.05)
-        if proc.poll() is not None:
-            raise RuntimeError(f"llama-server 启动后立即退出（exit={proc.returncode}）")
+        try:
+            _wait_serve_ready(
+                proc,
+                host=bind_host,
+                port=listen_port,
+                api_key=key,
+            )
+        except Exception:
+            if proc.poll() is None:
+                try:
+                    if os.name == "nt":
+                        proc.terminate()
+                    else:
+                        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                    proc.wait(timeout=5)
+                except (OSError, subprocess.SubprocessError):
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+            raise
 
         started_at = now_iso()
         state = {
