@@ -1,0 +1,20 @@
+{
+  "track": "ola-pc-butler-2b",
+  "counts": {
+    "train": 722,
+    "holdout": 126,
+    "generalization": 9,
+    "golden_eval": 100
+  },
+  "kinds": {
+    "pass1_tool": 854,
+    "pass2_synth": 3
+  },
+  "tools_covered": 51,
+  "sha256": {
+    "train.jsonl": "73f02a6669bf7114",
+    "holdout.jsonl": "3d60fb159209cb87",
+    "generalization.jsonl": "78cd1f8991611f87",
+    "golden_eval.jsonl": "6737f39402bcb59f"
+  }
+}
