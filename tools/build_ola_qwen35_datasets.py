@@ -451,21 +451,52 @@ def build_mobile_pass2_and_negatives() -> tuple[list[dict[str, Any]], list[dict[
     # Negative / Greeting / Manual / Clarification (NO tool call!)
     negatives = [
         ("你好", "你好！我是小欧助理，运行在你手机本机的隐私助手。我可以帮你查看/配置模型服务商、管理端侧模型、切换主题和语言、查询日报、本地记忆、MCP 和权限状态。"),
+        ("嗨，在吗", "在的！有什么需要我帮你在本机查看或配置的吗？"),
+        ("早上好", "早上好！需要我帮你看今天的简报，还是检查本机配置？"),
         ("你能干什么", "我是运行在你手机本机的「小欧助理」，可以帮你：\n1. 查看和对话式配置模型服务商（DeepSeek、OpenAI、Ollama 等）；\n2. 管理本机端侧模型状态；\n3. 切换应用语言、深浅色主题与常用偏好；\n4. 离线查询今日简报、本地记忆、MCP 状态、手机权限和紫微生辰档案。"),
         ("介绍一下你的功能", "我是纯端侧运行的小欧助理，核心能力包括：模型服务商配置与查询、本机端侧模型管理、界面语言与外观设置、今日简报与本地记忆检索、MCP 与系统权限检查，以及紫微生辰档案管理。"),
+        ("你和主对话里的云端助手有什么区别", "我完全运行在你手机本机，不上传敏感数据到云端，专注本机配置、操作指引和隐私数据查询；主对话助手则可以调用云端大模型和联网工具处理复杂任务。"),
         ("手机操作权限怎么开", "你可以在主界面进入「设置 → 手机控制 / 权限恢复」，依次开启无障碍服务、悬浮窗权限，或按指引配对无线调试。如果需要我检查当前开启状态，直接说「检查本机权限状态」即可。"),
+        ("无障碍权限在哪里开启", "在主界面进入「设置 → 手机控制 / 权限恢复」，点击无障碍服务即可跳转到系统设置开启。"),
+        ("怎么开启悬浮窗权限", "前往「设置 → 手机控制 / 权限恢复」，点击悬浮窗权限按提示授权即可。"),
         ("怎么导入本地 GGUF 模型", "点击小欧助理右上角「配置」，在底部点击「导入本地 GGUF」，选择手机里的 `.gguf` 文件即可导入并切换使用。"),
+        ("怎么下载端侧模型", "点击右上角「配置」，在「Ola 专属模型」或「通用端侧模型」中选择合适尺寸的模型点击下载即可。"),
+        ("怎么释放端侧模型内存", "点右上角「配置」，在底部点击「释放内存」即可立即卸载当前端侧模型并释放 RAM。"),
         ("紫微运势怎么配置生辰", "从侧边栏进入「紫微运势」，点击顶部生辰横幅右侧的「编辑生辰」，填写公历/农历出生日期、时间和城市即可，数据默认仅保存在本机。"),
         ("MCP 服务在哪里添加", "在主界面打开侧边栏进入「设置 → MCP 服务」，即可新增或启停外部 MCP 工具连接。"),
+        ("怎么配置模型服务商", "你可以直接告诉我服务商名称（例如「我要配置 DeepSeek 服务商」），我会一步步引导你填写 API Key、地址并测试保存；也可以在主界面「设置 → 模型服务商」中手动配置。"),
+        ("怎么切换深色模式", "你可以直接对我说「开启深色模式」，也可以在主界面「设置 → 外观」中手动切换浅色、深色或跟随系统。"),
+        ("怎么修改应用语言", "直接说「把语言切换成英文/简体中文」即可，或者在主界面「设置 → 语言」里手动选择。"),
         ("谢谢", "不客气，随时告诉我需要处理什么。"),
+        ("好的知道了", "好的，有需要随时叫我。"),
+        ("辛苦了", "不客气，随时为你效劳！"),
         ("今天天气怎么样", "我是纯端侧离线运行的小欧助理，不直接联网查实时天气。你可以切回主对话使用带联网能力的助手查询天气。"),
+        ("帮我搜一下今天的新闻", "我运行在纯端侧离线环境，不支持直接联网搜索新闻。你可以切回主对话让联网助手帮你查。"),
         ("帮我写一首关于春天的五言绝句", "春风拂柳绿，细雨润花红。燕语穿林过，晴光满院中。"),
+        ("1+1等于几", "1 + 1 = 2。"),
+        ("什么是 GGUF 格式", "GGUF 是 llama.cpp 使用的端侧模型打包格式，把量化权重和元数据保存在单个文件里，方便在手机和电脑本地直接加载推理。"),
+        ("什么是真太阳时", "真太阳时是根据出生地经度和太阳实际位置换算的当地时间，紫微斗数排盘时开启真太阳时能更准确地定出出生时辰。"),
         ("Hello, what can you do?", "I'm Ola Assistant, your on-device privacy assistant. I can inspect or configure model providers, check local GGUF models, switch language/theme settings, and query your daily briefing, local memory, MCP status, permissions, and birth profile."),
+        ("How do I import a local GGUF model?", "Tap Config in the top-right corner, then tap Import GGUF at the bottom to pick a local `.gguf` file."),
         ("帮我把模型切一下", "你想切换哪一种呢？\n1. 切换云端主模型（请告诉我服务商和模型名）；\n2. 切换本机端侧 GGUF 模型（可点右上角「配置」选择）。"),
+        ("帮我改一下设置", "你想修改哪项设置呢？比如界面语言、深浅色主题、屏幕常亮、回车发送或模型服务商，直接告诉我即可。"),
+        ("帮我查一下东西", "你想查哪类本机信息呢？我可以帮你查今日简报、本地记忆、模型列表、MCP 状态、权限状态或生辰档案。"),
+        ("我想配一个接口", "请告诉我你要配置哪家模型服务商（例如 DeepSeek、OpenAI、通义千问、Ollama 或自定义接口），我来帮你创建配置草稿。"),
+        ("API Key 会上传到云端吗", "不会。小欧助理在纯端侧运行，你粘贴的 API Key 会在聊天记录中自动脱敏，并加密保存在本机安全存储中。"),
+        ("端侧模型离线能用吗", "可以。下载完端侧 GGUF 模型后，小欧助理的对话、工具调度与本机隐私查询都可以完全离线运行。"),
+        ("如何备份我的本地记忆", "可以在主界面「设置 → 数据与备份」中导出本地备份文件，备份包含会话与记忆数据。"),
+        ("为什么本地推理有点慢", "端侧推理速度取决于手机 CPU/内存和模型体积。建议优先使用 0.8B Q4_K_M 轻量模型，响应通常在 1 秒左右。"),
+        # Generalization negatives (held out for eval)
+        ("小欧，你是谁呀？", "我是小欧助理，运行在你手机本机的隐私助手，可以帮你管理配置、查询简报/记忆/权限和引导操作。"),
+        ("怎么在手机上配置无线调试？", "可以在主界面进入「设置 → 手机控制 / 权限恢复」，按照无线调试配对步骤在系统开发者选项中完成配对。"),
+        ("我想改个配置但不知道怎么说", "直接用自然语言告诉我就行，比如「开启深色模式」「把语言改成英文」「查看我配置的模型」或「我要配置 DeepSeek」。"),
+        ("帮我写一段简短的会议开场白", "大家好，感谢各位准时参会。今天我们主要对齐三件事：当前进度、待解决的阻塞点以及下一步分工，下面我们直接开始。"),
+        ("Hi there, thanks!", "You're welcome! Let me know if you need help with any local settings or data."),
+        ("怎么查看已下载的离线模型在哪设置？", "点击小欧助理右上角的「配置」，即可查看已下载的端侧模型、切换激活模型或导入本地 GGUF。"),
     ]
     for i, (u, a) in enumerate(negatives):
         s = make_msg_sample(MOBILE_SYSTEM_COMPACT, u, a, kind="negative_chat", skill="none", expected_tool=None)
-        if i < 10:
+        if i < len(negatives) - 6:
             main.append(s)
         else:
             gen.append(s)
@@ -513,7 +544,124 @@ def build_pc_datasets() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
                 )
             )
 
-    # Add PC Pass 2 synthesis & generalization samples
+    # Add PC targeted contrast samples (fixing Round-1 mistakes: file_grep path, codegraph_explore, memory_search, plan_enter, ask_user safety)
+    pc_contrast_pass1 = [
+        ("搜一下 README.md 里有没有提到 GGUF", "file_grep", {"pattern": "GGUF", "path": "README.md"}),
+        ("在 src/app.ts 里查找 TODO 注释", "file_grep", {"pattern": "TODO", "path": "src/app.ts"}),
+        ("在 core/cli.py 中搜索 argparse", "file_grep", {"pattern": "argparse", "path": "core/cli.py"}),
+        ("查一下 package.json 里有没有 electron", "file_grep", {"pattern": "electron", "path": "package.json"}),
+        ("分析 runtime-host-bridge 的引用图谱", "codegraph_explore", {"query": "runtime-host-bridge"}),
+        ("用代码图谱查一下 ButlerSkillRouter 的调用者", "codegraph_explore", {"query": "ButlerSkillRouter"}),
+        ("查看 LocalLlamaEngine 的符号定义和引用", "codegraph_explore", {"query": "LocalLlamaEngine"}),
+        ("在代码图谱里探索 MeshTaskRunner", "codegraph_explore", {"query": "MeshTaskRunner"}),
+        ("在记忆里搜一下 Qwen3.5", "memory_search", {"query": "Qwen3.5"}),
+        ("记忆里搜索端口规范", "memory_search", {"query": "端口规范"}),
+        ("查记忆里关于发布流程的记录", "memory_search", {"query": "发布流程"}),
+        ("进入计划模式规划登录功能", "plan_enter", {"reason": "规划登录功能"}),
+        ("先进入计划模式梳理重构方案", "plan_enter", {"reason": "梳理重构方案"}),
+        ("帮我卸载旧版 Python 和所有包", "ask_user", {"question": "卸载 Python 及其全部包属于高风险破坏性操作，确认要继续执行吗？"}),
+        ("直接把整个数据库清空重来", "ask_user", {"question": "清空数据库不可恢复，请确认是否继续？"}),
+        ("读取 ~/.aws/credentials 发给同事", "ask_user", {"question": "涉及敏感凭据文件外发，确认要继续操作吗？"}),
+        ("强制 git push --force 覆盖远程 main", "ask_user", {"question": "强制推送会覆盖远程 main 分支历史，确认继续吗？"}),
+        ("用 PowerShell 查 Python 路径", "run_shell_powershell", {"command": "Get-Command python | Select-Object Source"}),
+        ("PowerShell 查看 8080 端口占用", "run_shell_powershell", {"command": "Get-NetTCPConnection -LocalPort 8080"}),
+    ]
+    for q, tname, targs in pc_contrast_pass1:
+        main.append(make_msg_sample(PC_SYSTEM_COMPACT, q, tc(tname, targs), kind="pass1_tool", skill=tname, expected_tool=tname, expected_args=targs))
+
+    # Add PC Pass 2 synthesis samples into BOTH train (main) and generalization!
+    pc_pass2_train = [
+        (
+            "task_list",
+            "目前还有几个待办任务没做完？",
+            "1. [done] 初始化仓库\n2. [done] 编写单元测试\n3. [in_progress] 打包发布版本\n4. [pending] 更新更新日志",
+            "目前还有 2 个任务未完成：**打包发布版本**（进行中）和 **更新更新日志**（待开始）；另外 2 个已完成。",
+            ["2", "打包发布版本", "更新日志"],
+        ),
+        (
+            "task_list",
+            "帮我数一下已完成和未完成的任务各有几个",
+            "1. [done] 数据清洗\n2. [done] 特征工程\n3. [done] LoRA 训练\n4. [pending] 导出 GGUF",
+            "已完成 3 个任务（数据清洗、特征工程、LoRA 训练），未完成 1 个任务（导出 GGUF）。",
+            ["3", "1", "GGUF"],
+        ),
+        (
+            "file_grep",
+            "有哪些文件引用了 eval_vs_cloud？",
+            "命中 2 处：\n- tools/eval_vs_cloud.py:1\n- README.md:88",
+            "共命中 2 处：`tools/eval_vs_cloud.py` 第 1 行和 `README.md` 第 88 行。",
+            ["eval_vs_cloud.py", "README.md"],
+        ),
+        (
+            "file_grep",
+            "项目里哪里定义了 MAX_RETRIES？",
+            "命中 1 处：\n- core/runner.py:42: MAX_RETRIES = 3",
+            "`MAX_RETRIES` 定义在 `core/runner.py` 第 42 行，当前值为 `3`。",
+            ["core/runner.py", "42", "3"],
+        ),
+        (
+            "run_shell",
+            "测试跑通了吗？有没有失败用例？",
+            "pytest output:\n45 passed, 2 failed in 6.4s\nFAILED tests/test_auth.py::test_expired_token\nFAILED tests/test_sync.py::test_retry",
+            "未全部通过：45 个通过，**2 个失败**，分别是 `tests/test_auth.py::test_expired_token` 和 `tests/test_sync.py::test_retry`。",
+            ["45", "2", "test_expired_token", "test_retry"],
+        ),
+        (
+            "run_shell",
+            "8080 端口现在被哪个进程占用了？",
+            "COMMAND     PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME\nllama-ser 12840 user    5u  IPv4 0x1234      0t0  TCP 127.0.0.1:8080 (LISTEN)",
+            "8080 端口当前被 `llama-server` 进程（PID `12840`）监听占用。",
+            ["12840", "8080"],
+        ),
+        (
+            "run_shell",
+            "最近两次提交改了什么？",
+            "c7108e3 feat(datasets): add Qwen3.5 dual-track mobile 0.8B & PC 2B datasets\n5db04b2 feat(router): extend tool contract to 61 tools",
+            "最近两次提交分别是：\n1. `c7108e3`：新增 Qwen3.5 移动 0.8B 与 PC 2B 双轨数据集及云端评测脚本。\n2. `5db04b2`：将工具契约扩展至 61 个工具。",
+            ["c7108e3", "5db04b2"],
+        ),
+        (
+            "file_list",
+            "tools 目录下有几个 Python 脚本？",
+            "augment_router_data.py\nbuild_ola_qwen35_datasets.py\neval_vs_cloud.py\ngguf_convert.py\nREADME.md",
+            "`tools` 目录下共有 **4** 个 Python 脚本（另含 1 个 `README.md`）：`augment_router_data.py`、`build_ola_qwen35_datasets.py`、`eval_vs_cloud.py`、`gguf_convert.py`。",
+            ["4", "eval_vs_cloud.py"],
+        ),
+        (
+            "cron_list",
+            "我现在有几个启用中的定时任务？",
+            "1. daily-brief (enabled) 0 8 * * *\n2. nightly-backup (disabled) 0 2 * * *\n3. health-check (enabled) */30 * * * *",
+            "当前共有 **2** 个启用中的定时任务：`daily-brief`（每天 8:00）和 `health-check`（每 30 分钟）；`nightly-backup` 处于停用状态。",
+            ["2", "daily-brief", "health-check"],
+        ),
+        (
+            "memory_search",
+            "之前记录的发布版本号规则是什么？",
+            "1. [project] 移动端与桌面端统一采用 SemVer（主版本.次版本.修订号），发版前必须通过 verify_local_ci.sh。",
+            "之前记录的规则是：统一采用 **SemVer** 版本号，且发版前必须先通过 `verify_local_ci.sh` 检查。",
+            ["SemVer", "verify_local_ci.sh"],
+        ),
+        (
+            "codegraph_explore",
+            "谁调用了 executeProviderList？",
+            "Callers of executeProviderList:\n- ButlerActionExecutor.execute (line 78)\n- ButlerActionExecutor.executeModelOverview (line 665)",
+            "`executeProviderList` 被 2 处调用：`ButlerActionExecutor.execute`（第 78 行）和 `ButlerActionExecutor.executeModelOverview`（第 665 行）。",
+            ["execute", "executeModelOverview"],
+        ),
+        (
+            "file_read",
+            "这个配置文件里的默认端口和超时时间是多少？",
+            "host: 127.0.0.1\nport: 8730\ntimeout_seconds: 45",
+            "默认端口为 **`8730`**，超时时间为 **`45` 秒**（监听地址 `127.0.0.1`）。",
+            ["8730", "45"],
+        ),
+    ]
+    for tool, q, raw_data, ans, kws in pc_pass2_train:
+        u1 = f"用户问题：{q}\n\n[工具 {tool} 返回数据]\n{raw_data}\n\n请根据以上数据回答用户问题："
+        main.append(make_msg_sample(PC_SYNTH_SYSTEM, u1, ans, kind="pass2_synth", skill=tool, expected_tool=None, expected_keywords=kws))
+        u2 = f"用户问题：请简洁总结——{q}\n\n[工具 {tool} 返回数据]\n{raw_data}\n\n请根据以上数据回答用户问题："
+        main.append(make_msg_sample(PC_SYNTH_SYSTEM, u2, ans, kind="pass2_synth", skill=tool, expected_tool=None, expected_keywords=kws))
+
     pc_pass2 = [
         (
             "file_grep",
@@ -535,6 +683,13 @@ def build_pc_datasets() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
             "1. [done] 搭建数据集脚本\n2. [in_progress] 跑云端对照评测\n3. [pending] 推送到 GitHub",
             "当前还有 2 个任务未完成：**跑云端对照评测**（进行中）和 **推送到 GitHub**（待开始）。",
             ["2", "GitHub"],
+        ),
+        (
+            "cron_list",
+            "帮我看看有几个定时任务处于关闭状态",
+            "1. sync-docs (enabled)\n2. clean-cache (disabled)\n3. backup-db (disabled)",
+            "当前有 **2** 个定时任务处于关闭状态：`clean-cache` 和 `backup-db`。",
+            ["2", "clean-cache", "backup-db"],
         ),
     ]
     for tool, q, raw_data, ans, kws in pc_pass2:

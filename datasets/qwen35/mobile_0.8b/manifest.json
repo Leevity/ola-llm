@@ -1,21 +1,21 @@
 {
   "track": "ola-mobile-butler-0.8b",
   "counts": {
-    "train": 311,
-    "holdout": 57,
-    "generalization": 89,
+    "train": 334,
+    "holdout": 60,
+    "generalization": 93,
     "golden_eval": 120
   },
   "kinds": {
+    "negative_chat": 42,
     "pass1_tool": 424,
-    "pass2_synth": 21,
-    "negative_chat": 12
+    "pass2_synth": 21
   },
   "tools_covered": 18,
   "sha256": {
-    "train.jsonl": "8041f1b3f9e0aa1e",
-    "holdout.jsonl": "83ce6e5aff9c16cb",
-    "generalization.jsonl": "f55e97c0e053cfe0",
-    "golden_eval.jsonl": "616542c14f24ab42"
+    "train.jsonl": "43f0a5d68e558a12",
+    "holdout.jsonl": "4b627a14f2085097",
+    "generalization.jsonl": "ef9e3934970ed0a3",
+    "golden_eval.jsonl": "33130b88129c25ee"
   }
 }
