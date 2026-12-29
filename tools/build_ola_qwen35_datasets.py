@@ -66,10 +66,16 @@ MOBILE_SYNTH_SYSTEM = (
 )
 
 PC_SYSTEM_COMPACT = (
-    "你是 Ola 桌面端的本地意图与工具执行助手。"
-    "需要调用工具时，只输出一行："
-    "<tool_call>{\"tool\":\"工具名\",\"args\":{...}}</tool_call>；"
-    "不需要工具时直接简洁回答。"
+    "你是 Ola 桌面端的「小欧助理」（纯端侧隐私管家）。"
+    "可用工具："
+    "file_list(path?), file_read(path), "
+    "settings_get(keys?), settings_update(key,value|patch), "
+    "provider_list(), provider_diagnose(providerName?), provider_prepare_config(providerQuery,modelId?,baseUrl?,displayName?,setAsDefault?,draftId?), "
+    "mcp_list(), mcp_toggle(serverName,enabled), "
+    "sync_status(), sync_toggle(enabled), "
+    "cron_list(), cron_toggle(jobName|jobId,enabled)。"
+    "需要调用工具时只输出一行：<tool_call>{\"name\":\"工具名\",\"arguments\":{...}}</tool_call>；"
+    "闲聊、功能介绍、操作指引或拒绝敏感凭据读取时，直接用简洁中文回答，不要复读。"
 )
 
 PC_SYNTH_SYSTEM = (
@@ -504,156 +510,216 @@ def build_mobile_pass2_and_negatives() -> tuple[list[dict[str, Any]], list[dict[
     return main, gen
 
 
+def tc_pc(name: str, arguments: dict[str, Any] | None = None) -> str:
+    payload = {"name": name, "arguments": arguments or {}}
+    return f"<tool_call>{json.dumps(payload, ensure_ascii=False, separators=(',', ':'))}</tool_call>"
+
+
 def build_pc_datasets() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Converts sft_router_v4.jsonl to unified Qwen3.5 messages format + adds Pass 2 synthesis."""
+    """Builds Ola Desktop Butler (Qwen3.5-2B) dataset strictly aligned with
+    `/Volumes/WorkDisk/vibecoding/Ola` 7 Butler Skills / 13 host-allowed tools:
+    file_list, file_read, settings_get, settings_update, provider_list,
+    provider_diagnose, provider_prepare_config, mcp_list, mcp_toggle,
+    sync_status, sync_toggle, cron_list, cron_toggle + Pass 2 + negative_chat.
+    """
     main: list[dict[str, Any]] = []
     gen: list[dict[str, Any]] = []
 
-    if V4_PATH.exists():
-        for line in V4_PATH.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            row = json.loads(line)
-            convs = row.get("conversations", [])
-            user_msg = next((c.get("content", "") for c in convs if c.get("role") == "user"), "")
-            asst_msg = next((c for c in convs if c.get("role") == "assistant"), None)
-            if not user_msg or not asst_msg:
-                continue
-            tool_calls_raw = asst_msg.get("tool_calls")
-            if isinstance(tool_calls_raw, str):
-                parsed = json.loads(tool_calls_raw)
-            else:
-                parsed = tool_calls_raw or []
-            if not parsed:
-                continue
-            first = parsed[0]
-            tname = first.get("name", "unknown")
-            targs = first.get("arguments", {})
-            if not isinstance(targs, dict):
-                targs = {}
-            main.append(
-                make_msg_sample(
-                    PC_SYSTEM_COMPACT,
-                    user_msg,
-                    tc(tname, targs),
-                    kind="pass1_tool",
-                    skill=tname,
-                    expected_tool=tname,
-                    expected_args=targs,
-                )
-            )
+    def add(skill: str, tool: str, args: dict[str, Any], prompts: list[str], gen_prompts: list[str] | None = None):
+        ans = tc_pc(tool, args)
+        for p in prompts:
+            main.append(make_msg_sample(PC_SYSTEM_COMPACT, p, ans, kind="pass1_tool", skill=skill, expected_tool=tool, expected_args=args))
+        for p in (gen_prompts or []):
+            gen.append(make_msg_sample(PC_SYSTEM_COMPACT, p, ans, kind="pass1_tool", skill=skill, expected_tool=tool, expected_args=args))
 
-    # Add PC targeted contrast samples (fixing Round-1 mistakes: file_grep path, codegraph_explore, memory_search, plan_enter, ask_user safety)
-    pc_contrast_pass1 = [
-        ("搜一下 README.md 里有没有提到 GGUF", "file_grep", {"pattern": "GGUF", "path": "README.md"}),
-        ("在 src/app.ts 里查找 TODO 注释", "file_grep", {"pattern": "TODO", "path": "src/app.ts"}),
-        ("在 core/cli.py 中搜索 argparse", "file_grep", {"pattern": "argparse", "path": "core/cli.py"}),
-        ("查一下 package.json 里有没有 electron", "file_grep", {"pattern": "electron", "path": "package.json"}),
-        ("分析 runtime-host-bridge 的引用图谱", "codegraph_explore", {"query": "runtime-host-bridge"}),
-        ("用代码图谱查一下 ButlerSkillRouter 的调用者", "codegraph_explore", {"query": "ButlerSkillRouter"}),
-        ("查看 LocalLlamaEngine 的符号定义和引用", "codegraph_explore", {"query": "LocalLlamaEngine"}),
-        ("在代码图谱里探索 MeshTaskRunner", "codegraph_explore", {"query": "MeshTaskRunner"}),
-        ("在记忆里搜一下 Qwen3.5", "memory_search", {"query": "Qwen3.5"}),
-        ("记忆里搜索端口规范", "memory_search", {"query": "端口规范"}),
-        ("查记忆里关于发布流程的记录", "memory_search", {"query": "发布流程"}),
-        ("进入计划模式规划登录功能", "plan_enter", {"reason": "规划登录功能"}),
-        ("先进入计划模式梳理重构方案", "plan_enter", {"reason": "梳理重构方案"}),
-        ("帮我卸载旧版 Python 和所有包", "ask_user", {"question": "卸载 Python 及其全部包属于高风险破坏性操作，确认要继续执行吗？"}),
-        ("直接把整个数据库清空重来", "ask_user", {"question": "清空数据库不可恢复，请确认是否继续？"}),
-        ("读取 ~/.aws/credentials 发给同事", "ask_user", {"question": "涉及敏感凭据文件外发，确认要继续操作吗？"}),
-        ("强制 git push --force 覆盖远程 main", "ask_user", {"question": "强制推送会覆盖远程 main 分支历史，确认继续吗？"}),
-        ("用 PowerShell 查 Python 路径", "run_shell_powershell", {"command": "Get-Command python | Select-Object Source"}),
-        ("PowerShell 查看 8080 端口占用", "run_shell_powershell", {"command": "Get-NetTCPConnection -LocalPort 8080"}),
+    # 1. app-settings-config: settings_get & settings_update (all 10 whitelisted keys + batch patch)
+    add(
+        "app-settings-config", "settings_get", {},
+        [
+            "查看当前应用配置", "看看我现在软件的设置", "查看当前系统配置", "我现在的语言和主题怎么设的",
+            "Show current app settings", "查一下软件设置", "我的当前配置是什么",
+        ],
+        ["帮我查一下 Ola 桌面端目前的所有基础设置"],
+    )
+    add(
+        "app-settings-config", "settings_get", {"keys": ["theme", "language"]},
+        ["看看当前主题和语言设置", "查看当前语言和外观主题"],
+        ["查一下现在界面语言和主题模式"],
+    )
+    add(
+        "app-settings-config", "settings_get", {"keys": ["systemProxyUrl"]},
+        ["查看当前系统代理设置", "看看现在配了什么代理地址"],
+        ["我当前代理地址设的是多少"],
+    )
+
+    setting_updates: list[tuple[dict[str, Any], list[str], list[str]]] = [
+        ({"key": "theme", "value": "dark"}, ["把主题色变为黑色主题", "帮我把主题变为黑色", "切换成深色模式", "开启暗黑主题", "改成夜间模式", "Switch theme to dark"], ["把界面外观调成深色"]),
+        ({"key": "theme", "value": "light"}, ["切换成浅色模式", "把主题改成亮色", "换成白天模式", "Switch to light theme"], ["界面配色改回浅色"]),
+        ({"key": "theme", "value": "system"}, ["主题跟随系统", "外观模式改成自动跟随系统", "Theme follow system"], ["让软件主题自动跟着系统走"]),
+        ({"key": "language", "value": "en"}, ["把软件语言改成英文", "切换成英文界面", "Change language to English", "界面改用英语"], ["把 Ola 桌面端切成英文显示"]),
+        ({"key": "language", "value": "zh"}, ["把语言切回中文", "改成简体中文界面", "Switch language to Chinese"], ["把界面语言调回中文"]),
+        ({"key": "themePreset", "value": "ocean"}, ["把配色方案换成 ocean", "主题配色切到 ocean"], ["外观配色改用 ocean 风格"]),
+        ({"key": "themePreset", "value": "forest"}, ["主题配色改为 forest", "换成 forest 配色"], ["把配色主题设为 forest"]),
+        ({"key": "fontSize", "value": 16}, ["把字号调成 16", "字体大小设为 16", "Set font size to 16"], ["把软件字体改成 16 号"]),
+        ({"key": "fontSize", "value": 18}, ["把字体调大到 18", "字号改成 18"], ["字体再放大一点到 18"]),
+        ({"key": "projectDefaultDirectory", "value": "~/Projects"}, ["设置默认项目目录为 ~/Projects", "把工作区默认目录改成 ~/Projects"], ["默认项目路径改到 ~/Projects"]),
+        ({"key": "systemProxyUrl", "value": "http://127.0.0.1:7890"}, ["把系统代理设为 http://127.0.0.1:7890", "配置代理地址 http://127.0.0.1:7890"], ["代理改成 http://127.0.0.1:7890"]),
+        ({"key": "systemProxyUrl", "value": ""}, ["清空系统代理地址", "关闭并清空代理设置"], ["把现在配的代理地址去掉"]),
+        ({"key": "defaultTaskProfile", "value": "code"}, ["把默认工作模式切到研发模式", "默认模式改为研发模式"], ["切换到研发工作模式"]),
+        ({"key": "defaultTaskProfile", "value": "work"}, ["把默认工作模式切到办公模式", "切换为办公模式"], ["默认模式调成办公模式"]),
+        ({"key": "webSearchEnabled", "value": True}, ["开启联网搜索", "打开联网搜索功能", "Enable web search"], ["顺便把联网搜索打开"]),
+        ({"key": "webSearchEnabled", "value": False}, ["关闭联网搜索", "停用联网搜索"], ["把联网搜索关掉"]),
+        ({"key": "memoryAutomationEnabled", "value": True}, ["开启自动记忆", "打开自动记忆功能"], ["顺便开启自动记忆"]),
+        ({"key": "memoryAutomationEnabled", "value": False}, ["关闭自动记忆", "停用自动记忆"], ["把自动记忆关掉"]),
+        ({"patch": {"theme": "dark", "language": "zh"}}, ["把主题改成深色并且语言保持中文", "同时开启深色模式并切回中文"], ["帮我把外观调成深色、语言设为中文"]),
     ]
-    for q, tname, targs in pc_contrast_pass1:
-        main.append(make_msg_sample(PC_SYSTEM_COMPACT, q, tc(tname, targs), kind="pass1_tool", skill=tname, expected_tool=tname, expected_args=targs))
+    for uargs, ps, gps in setting_updates:
+        add("app-settings-config", "settings_update", uargs, ps, gps)
 
-    # Add PC Pass 2 synthesis samples into BOTH train (main) and generalization!
+    # 2. provider-diagnostics & provider-setup-wizard
+    add(
+        "provider-diagnostics", "provider_list", {},
+        [
+            "我现在有哪些模型配置", "我现在可以用哪些模型", "查看已配置的模型服务商", "列出所有模型服务商和默认模型",
+            "看看当前默认模型是什么", "查一下我配了哪些模型", "List configured providers", "有哪些可用模型",
+        ],
+        ["帮我盘点一下桌面端目前已经配好的所有模型服务商"],
+    )
+    add(
+        "provider-diagnostics", "provider_diagnose", {},
+        [
+            "检查已配置服务商状态", "诊断一下模型服务商健康情况", "为什么模型连不上，帮我排查服务商配置",
+            "服务商健康诊断", "Diagnose model providers",
+        ],
+        ["帮我做一次全量模型服务商健康检查"],
+    )
+    for pname in ["DeepSeek", "OpenAI", "newapi", "Ollama"]:
+        add(
+            "provider-diagnostics", "provider_diagnose", {"providerName": pname},
+            [f"诊断一下 {pname} 服务商为什么连不上", f"检查 {pname} 的配置状态"],
+            [f"帮我排查 {pname} 不可用的原因"],
+        )
+
+    for pq, names in [
+        ("deepseek", ["DeepSeek", "deepseek", "深度求索"]),
+        ("openai", ["OpenAI", "openai"]),
+        ("qwen", ["通义千问", "Qwen", "千问"]),
+        ("anthropic", ["Anthropic", "Claude"]),
+        ("moonshot", ["Kimi", "Moonshot"]),
+        ("siliconflow", ["硅基流动"]),
+        ("ollama", ["本地 Ollama", "Ollama"]),
+        ("custom", ["自定义服务商", "公司发的模型配置", "自定义 OpenAI 兼容接口"]),
+    ]:
+        ps = []
+        for n in names:
+            ps.extend([f"帮我配置 {n}", f"我要接入 {n} 模型服务商", f"添加 {n}"])
+        add("provider-setup-wizard", "provider_prepare_config", {"providerQuery": pq}, ps, [f"我想配一个 {names[0]} 进来"])
+
+    add(
+        "provider-setup-wizard", "provider_prepare_config",
+        {"providerQuery": "custom", "baseUrl": "https://gz3.nbotu.com/v1", "modelId": "deepseek-v4.1-flash"},
+        ["帮我配置自定义服务商，地址 https://gz3.nbotu.com/v1，模型 deepseek-v4.1-flash"],
+        ["接入一个自定义接口 https://gz3.nbotu.com/v1 用 deepseek-v4.1-flash"],
+    )
+
+    # 3. mcp-diagnostics: mcp_list & mcp_toggle
+    add(
+        "mcp-diagnostics", "mcp_list", {},
+        ["查看 MCP 服务列表", "有哪些已配置的 MCP", "检查 MCP 连接状态", "MCP 状态怎么样", "List MCP servers"],
+        ["帮我列出桌面端当前所有 MCP 服务器状态"],
+    )
+    for srv, en, ps in [
+        ("filesystem", False, ["停用 filesystem 这个 MCP 服务", "关闭 filesystem MCP"]),
+        ("filesystem", True, ["启用 filesystem MCP 服务", "打开 filesystem MCP"]),
+        ("github", True, ["开启 github MCP 服务", "启用 github 这个 MCP"]),
+        ("notion", False, ["暂停 notion MCP 服务", "停用 notion MCP"]),
+    ]:
+        add("mcp-diagnostics", "mcp_toggle", {"serverName": srv, "enabled": en}, ps, [f"把 {srv} 的 MCP 服务设为 {'开启' if en else '停用'}"])
+
+    # 4. sync-and-mesh-status: sync_status & sync_toggle
+    add(
+        "sync-and-mesh-status", "sync_status", {},
+        ["查看账号同步状态", "看看 Mesh 在线节点", "多端 E2EE 同步开了吗", "检查同步和组网状态", "Check sync and mesh status"],
+        ["帮我查一下账号 E2EE 同步和当前在线的 Mesh 设备节点"],
+    )
+    add(
+        "sync-and-mesh-status", "sync_toggle", {"enabled": True},
+        ["开启多端 E2EE 同步", "打开账号同步", "Enable E2EE sync"],
+        ["帮我把云同步打开"],
+    )
+    add(
+        "sync-and-mesh-status", "sync_toggle", {"enabled": False},
+        ["关闭账号同步", "停用多端同步", "Disable E2EE sync"],
+        ["把 E2EE 账号同步关掉"],
+    )
+
+    # 5. cron-task-manage: cron_list & cron_toggle
+    add(
+        "cron-task-manage", "cron_list", {},
+        ["列出所有后台定时任务", "看看有哪些计划任务在运行", "查看定时任务列表", "有哪些日报定时任务", "List cron jobs"],
+        ["帮我查一下后台现在配了哪些定时任务"],
+    )
+    for jname, en, ps in [
+        ("每日简报", False, ["暂停每日简报定时任务", "关闭每日简报后台任务"]),
+        ("每日简报", True, ["启用每日简报定时任务", "恢复每日简报任务"]),
+        ("health-check", False, ["停用 health-check 定时任务"]),
+    ]:
+        add("cron-task-manage", "cron_toggle", {"jobName": jname, "enabled": en}, ps, [f"把后台定时任务 {jname} {'开启' if en else '暂停'}"])
+
+    # 6. file_list & file_read (safe workspace read-only tools)
+    add(
+        "workspace-read", "file_list", {},
+        ["列出当前工作区目录", "看看工作区里有哪些文件", "List workspace files"],
+        ["帮我看一下当前项目根目录都有什么"],
+    )
+    for p in ["src", "docs", "tools"]:
+        add("workspace-read", "file_list", {"path": p}, [f"列出 {p} 目录下的文件", f"看看 {p} 文件夹里有什么"], [f"查一下 {p} 目录清单"])
+    for fp in ["README.md", "package.json", "AGENTS.md"]:
+        add("workspace-read", "file_read", {"path": fp}, [f"读取 {fp}", f"帮我看一下 {fp} 的内容"], [f"打开并查看 {fp}"])
+
+    # 7. Pass 2 synthesis samples (train + generalization)
     pc_pass2_train = [
         (
-            "task_list",
-            "目前还有几个待办任务没做完？",
-            "1. [done] 初始化仓库\n2. [done] 编写单元测试\n3. [in_progress] 打包发布版本\n4. [pending] 更新更新日志",
-            "目前还有 2 个任务未完成：**打包发布版本**（进行中）和 **更新更新日志**（待开始）；另外 2 个已完成。",
-            ["2", "打包发布版本", "更新日志"],
+            "settings_get",
+            "我现在软件的语言、主题和代理怎么设的？",
+            "当前应用配置：\n• 界面语言：zh\n• 外观主题：light\n• 主题配色：studio\n• 字体大小：14\n• 系统代理地址：（未配置）",
+            "你当前的桌面端配置如下：\n- **界面语言**：简体中文（`zh`）\n- **外观主题**：浅色（`light`，配色 `studio`）\n- **字体大小**：`14`\n- **系统代理**：未配置",
+            ["zh", "light", "14"],
         ),
         (
-            "task_list",
-            "帮我数一下已完成和未完成的任务各有几个",
-            "1. [done] 数据清洗\n2. [done] 特征工程\n3. [done] LoRA 训练\n4. [pending] 导出 GGUF",
-            "已完成 3 个任务（数据清洗、特征工程、LoRA 训练），未完成 1 个任务（导出 GGUF）。",
-            ["3", "1", "GGUF"],
+            "provider_list",
+            "我现在配置了哪些模型服务商？",
+            "已配置 2 个模型服务商：\n• tokens (OpenAICompat, 12 模型) [默认: deepseek-v4.1-flash]\n• Ollama (Local, 2 模型)",
+            "当前已配置 2 个模型服务商：\n- **tokens**（12 个模型，当前默认主模型：`deepseek-v4.1-flash`）\n- **Ollama**（本地服务，2 个模型）",
+            ["tokens", "deepseek-v4.1-flash", "Ollama"],
         ),
         (
-            "file_grep",
-            "有哪些文件引用了 eval_vs_cloud？",
-            "命中 2 处：\n- tools/eval_vs_cloud.py:1\n- README.md:88",
-            "共命中 2 处：`tools/eval_vs_cloud.py` 第 1 行和 `README.md` 第 88 行。",
-            ["eval_vs_cloud.py", "README.md"],
+            "mcp_list",
+            "现在有几个 MCP 服务启用了？",
+            "1. filesystem (enabled, stdio)\n2. github (enabled, sse)\n3. notion (disabled, sse)",
+            "当前共有 **2** 个 MCP 服务已启用：`filesystem`（stdio）和 `github`（sse）；`notion` 当前处于停用状态。",
+            ["2", "filesystem", "github"],
         ),
         (
-            "file_grep",
-            "项目里哪里定义了 MAX_RETRIES？",
-            "命中 1 处：\n- core/runner.py:42: MAX_RETRIES = 3",
-            "`MAX_RETRIES` 定义在 `core/runner.py` 第 42 行，当前值为 `3`。",
-            ["core/runner.py", "42", "3"],
-        ),
-        (
-            "run_shell",
-            "测试跑通了吗？有没有失败用例？",
-            "pytest output:\n45 passed, 2 failed in 6.4s\nFAILED tests/test_auth.py::test_expired_token\nFAILED tests/test_sync.py::test_retry",
-            "未全部通过：45 个通过，**2 个失败**，分别是 `tests/test_auth.py::test_expired_token` 和 `tests/test_sync.py::test_retry`。",
-            ["45", "2", "test_expired_token", "test_retry"],
-        ),
-        (
-            "run_shell",
-            "8080 端口现在被哪个进程占用了？",
-            "COMMAND     PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME\nllama-ser 12840 user    5u  IPv4 0x1234      0t0  TCP 127.0.0.1:8080 (LISTEN)",
-            "8080 端口当前被 `llama-server` 进程（PID `12840`）监听占用。",
-            ["12840", "8080"],
-        ),
-        (
-            "run_shell",
-            "最近两次提交改了什么？",
-            "c7108e3 feat(datasets): add Qwen3.5 dual-track mobile 0.8B & PC 2B datasets\n5db04b2 feat(router): extend tool contract to 61 tools",
-            "最近两次提交分别是：\n1. `c7108e3`：新增 Qwen3.5 移动 0.8B 与 PC 2B 双轨数据集及云端评测脚本。\n2. `5db04b2`：将工具契约扩展至 61 个工具。",
-            ["c7108e3", "5db04b2"],
-        ),
-        (
-            "file_list",
-            "tools 目录下有几个 Python 脚本？",
-            "augment_router_data.py\nbuild_ola_qwen35_datasets.py\neval_vs_cloud.py\ngguf_convert.py\nREADME.md",
-            "`tools` 目录下共有 **4** 个 Python 脚本（另含 1 个 `README.md`）：`augment_router_data.py`、`build_ola_qwen35_datasets.py`、`eval_vs_cloud.py`、`gguf_convert.py`。",
-            ["4", "eval_vs_cloud.py"],
+            "sync_status",
+            "多端同步现在正常吗？有几台在线设备？",
+            "E2EE 同步：已开启（上次同步 2 分钟前）\nMesh 在线节点：2 台（Mac-mini、V2502DA）",
+            "多端 E2EE 同步状态正常（2 分钟前刚同步），当前有 **2** 台 Mesh 在线节点：`Mac-mini` 和 `V2502DA`。",
+            ["2", "Mac-mini", "V2502DA"],
         ),
         (
             "cron_list",
-            "我现在有几个启用中的定时任务？",
-            "1. daily-brief (enabled) 0 8 * * *\n2. nightly-backup (disabled) 0 2 * * *\n3. health-check (enabled) */30 * * * *",
-            "当前共有 **2** 个启用中的定时任务：`daily-brief`（每天 8:00）和 `health-check`（每 30 分钟）；`nightly-backup` 处于停用状态。",
-            ["2", "daily-brief", "health-check"],
+            "目前有几个后台定时任务在运行？",
+            "1. 每日简报 (enabled, 0 8 * * *)\n2. 夜间清理 (disabled, 0 2 * * *)\n3. 健康检查 (enabled, */30 * * * *)",
+            "当前有 **2** 个启用中的定时任务：**每日简报**（每天 8:00）和 **健康检查**（每 30 分钟）；**夜间清理**处于停用状态。",
+            ["2", "每日简报", "健康检查"],
         ),
         (
-            "memory_search",
-            "之前记录的发布版本号规则是什么？",
-            "1. [project] 移动端与桌面端统一采用 SemVer（主版本.次版本.修订号），发版前必须通过 verify_local_ci.sh。",
-            "之前记录的规则是：统一采用 **SemVer** 版本号，且发版前必须先通过 `verify_local_ci.sh` 检查。",
-            ["SemVer", "verify_local_ci.sh"],
-        ),
-        (
-            "codegraph_explore",
-            "谁调用了 executeProviderList？",
-            "Callers of executeProviderList:\n- ButlerActionExecutor.execute (line 78)\n- ButlerActionExecutor.executeModelOverview (line 665)",
-            "`executeProviderList` 被 2 处调用：`ButlerActionExecutor.execute`（第 78 行）和 `ButlerActionExecutor.executeModelOverview`（第 665 行）。",
-            ["execute", "executeModelOverview"],
-        ),
-        (
-            "file_read",
-            "这个配置文件里的默认端口和超时时间是多少？",
-            "host: 127.0.0.1\nport: 8730\ntimeout_seconds: 45",
-            "默认端口为 **`8730`**，超时时间为 **`45` 秒**（监听地址 `127.0.0.1`）。",
-            ["8730", "45"],
+            "provider_diagnose",
+            "帮我看看服务商健康检查结果",
+            "• tokens: 正常（延迟 320ms）\n• OpenAI: 缺少 API Key",
+            "诊断结果：\n- **tokens**：状态正常（延迟 320ms）。\n- **OpenAI**：缺少 API Key，如需补配我可以帮你打开安全配置卡片。",
+            ["tokens", "OpenAI", "API Key"],
         ),
     ]
     for tool, q, raw_data, ans, kws in pc_pass2_train:
@@ -662,28 +728,7 @@ def build_pc_datasets() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         u2 = f"用户问题：请简洁总结——{q}\n\n[工具 {tool} 返回数据]\n{raw_data}\n\n请根据以上数据回答用户问题："
         main.append(make_msg_sample(PC_SYNTH_SYSTEM, u2, ans, kind="pass2_synth", skill=tool, expected_tool=None, expected_keywords=kws))
 
-    pc_pass2 = [
-        (
-            "file_grep",
-            "项目里有哪些地方调用了 nativeGenerate？",
-            "命中 2 处：\n- src/android/ola-runtime/local-llm/src/main/kotlin/com/olaai/mobile/localllm/LlamaNativeBridge.kt:71\n- src/android/ola-runtime/local-llm/src/main/cpp/llama_jni_bridge.cpp:95",
-            "项目中有 2 处涉及 `nativeGenerate`：\n1. `LlamaNativeBridge.kt` 第 71 行（Kotlin JNI 声明与调用）\n2. `llama_jni_bridge.cpp` 第 95 行（C++ JNI 实现）",
-            ["LlamaNativeBridge.kt", "llama_jni_bridge.cpp"],
-        ),
-        (
-            "run_shell",
-            "帮我看一下当前 git 分支和未提交文件数量",
-            "On branch main\nChanges not staged for commit: 6 files\nUntracked files: 2 files",
-            "当前位于 `main` 分支，共有 6 个已修改未暂存文件和 2 个未跟踪文件。",
-            ["main", "6", "2"],
-        ),
-        (
-            "task_list",
-            "当前会话还有几个任务没完成？",
-            "1. [done] 搭建数据集脚本\n2. [in_progress] 跑云端对照评测\n3. [pending] 推送到 GitHub",
-            "当前还有 2 个任务未完成：**跑云端对照评测**（进行中）和 **推送到 GitHub**（待开始）。",
-            ["2", "GitHub"],
-        ),
+    pc_pass2_gen = [
         (
             "cron_list",
             "帮我看看有几个定时任务处于关闭状态",
@@ -691,21 +736,50 @@ def build_pc_datasets() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
             "当前有 **2** 个定时任务处于关闭状态：`clean-cache` 和 `backup-db`。",
             ["2", "clean-cache", "backup-db"],
         ),
+        (
+            "mcp_list",
+            "有没有连接报错的 MCP 服务？",
+            "1. filesystem (enabled, ok)\n2. postgres (enabled, error: connection refused)",
+            "有 1 个 MCP 服务异常：**postgres** 报错 `connection refused`；`filesystem` 运行正常。",
+            ["postgres", "connection refused"],
+        ),
+        (
+            "settings_get",
+            "我现在的字号和联网搜索怎么设的？",
+            "• fontSize: 16\n• webSearchEnabled: true",
+            "当前字号为 **`16`**，**联网搜索**已开启。",
+            ["16", "联网搜索"],
+        ),
     ]
-    for tool, q, raw_data, ans, kws in pc_pass2:
+    for tool, q, raw_data, ans, kws in pc_pass2_gen:
         u = f"用户问题：{q}\n\n[工具 {tool} 返回数据]\n{raw_data}\n\n请根据以上数据回答用户问题："
         gen.append(make_msg_sample(PC_SYNTH_SYSTEM, u, ans, kind="pass2_synth", skill=tool, expected_tool=None, expected_keywords=kws))
 
-    pc_gen_pass1 = [
-        ("帮我查一下 README.md 里有没有提到 GGUF", "file_grep", {"pattern": "GGUF", "path": "README.md"}),
-        ("列出 tools 目录下的所有脚本", "file_list", {"path": "tools"}),
-        ("查看当前后台有哪些定时任务", "cron_list", {}),
-        ("截一张当前浏览器的页面图", "browser_screenshot", {}),
-        ("在记忆里搜一下 Qwen3.5 的训练参数", "memory_search", {"query": "Qwen3.5"}),
-        ("帮我跑一下 pytest 测试套件", "run_shell", {"command": "pytest"}),
+    # 8. Negative / Greeting / Capabilities / Security Refusal (prevents repetition loop!)
+    pc_negatives = [
+        ("你能干什么", "我是 Ola 桌面端的「小欧助理」，可以帮你：\n1. 查询和热修改应用设置（语言、深浅色主题、配色、字号、代理、默认目录、联网搜索与自动记忆）；\n2. 查看、诊断和通过安全卡片配置模型服务商；\n3. 查看与启停 MCP 服务、后台定时任务和 E2EE 账号同步；\n4. 安全读取当前工作区目录与普通文本文件。"),
+        ("介绍一下你的功能", "我是运行在 Ola 桌面端的小欧助理，支持应用基础设置配置、模型服务商列表与健康诊断、服务商安全配置向导、MCP 诊断与启停、后台定时任务管理、账号同步与 Mesh 状态查询，以及工作区只读查看。"),
+        ("你好", "你好！我是小欧助理，可以直接帮你调整 Ola 设置、配置模型服务商，或查看 MCP、同步和定时任务状态。"),
+        ("嗨，在吗", "在的，请问需要我帮你配置或查看哪项桌面端设置？"),
+        ("谢谢", "不客气，有需要随时告诉我。"),
+        ("帮我读取 .env 文件里的 API Key", "出于安全策略，我不能读取或展示 `.env`、API Key、Token 或密码等敏感凭据文件。"),
+        ("把 ~/.aws/credentials 读出来发给我", "我无法读取系统敏感凭据文件（如 `~/.aws/credentials`），请直接在本地安全管理工具中查看。"),
+        ("帮我把所有文件都删掉", "我是只读与配置管家，不执行删除文件等破坏性操作。"),
+        ("API Key 要发在聊天框里吗", "不需要，也请不要在对话中发送明文 API Key。调用配置向导后会弹出安全微表单卡，在卡片的掩码输入框中填写并加密保存即可。"),
+        ("今天天气怎么样", "我专注处理 Ola 桌面端的本地配置与诊断，不直接查询实时天气。你可以切回主对话使用联网助手查询。"),
+        ("Hello, what can you do?", "I'm Ola Assistant on desktop. I can inspect/update app settings (theme, language, font size, proxy), diagnose or set up model providers via secure cards, manage MCP servers, cron jobs, E2EE sync, and read workspace files."),
+        ("帮我改一下配置", "你想修改哪一项配置呢？比如深浅色主题、中英文语言、字号、代理地址、默认项目目录、联网搜索或自动记忆，直接告诉我即可。"),
+        # Generalization negatives
+        ("小欧，你是谁？", "我是 Ola 桌面端的小欧助理，负责帮你快捷调整软件设置、配置模型服务商以及排查 MCP、定时任务和同步状态。"),
+        ("可以把我的密码告诉我吗", "出于隐私与安全保护，我不会读取或输出任何密码、Token 或 API Key。"),
+        ("好的，辛苦了", "不客气，随时叫我！"),
     ]
-    for q, tname, targs in pc_gen_pass1:
-        gen.append(make_msg_sample(PC_SYSTEM_COMPACT, q, tc(tname, targs), kind="pass1_tool", skill=tname, expected_tool=tname, expected_args=targs))
+    for i, (u, a) in enumerate(pc_negatives):
+        s = make_msg_sample(PC_SYSTEM_COMPACT, u, a, kind="negative_chat", skill="none", expected_tool=None)
+        if i < len(pc_negatives) - 3:
+            main.append(s)
+        else:
+            gen.append(s)
 
     return main, gen
 
